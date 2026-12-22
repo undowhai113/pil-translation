@@ -1,0 +1,1580 @@
+//! Settings Dialog (3 tabs including highlighted Azure Free F0 card & live pet preview),
+//! History & Vocabulary Dialog, and Quick-Input Translation Dialog.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use egui::{
+    Align, Color32, ComboBox, Context, CornerRadius, Frame, Grid, Image, Key, Label, Layout,
+    Margin, Modifiers, RichText, ScrollArea, Slider, Stroke, TextEdit, TextureHandle,
+    TextureOptions, Ui, Vec2,
+};
+
+use crate::assets::SpriteManager;
+use crate::models::{
+    AppConfig, HistoryItem, PetState, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION,
+};
+use crate::ui::theme::{
+    azure_button, card_frame, language_label, pill_badge, primary_button, short_lang_tag,
+    subcard_frame, ThemePalette,
+};
+
+const LANG_OPTIONS: &[&str] = &["vi", "en", "ja", "ko", "zh-Hans", "fr", "de", "es"];
+const QUICK_SOURCE_OPTIONS: &[&str] = &["auto", "en", "vi", "ja", "ko", "zh-Hans", "fr", "de", "es"];
+const AZURE_REGIONS: &[&str] = &[
+    "southeastasia",
+    "eastasia",
+    "eastus",
+    "eastus2",
+    "westus2",
+    "westeurope",
+    "northeurope",
+    "japaneast",
+    "koreacentral",
+    "global",
+];
+const OCR_ENGINES: &[(&str, &str)] = &[
+    ("auto", "Tự động (Ưu tiên Native Windows / Tesseract)"),
+    ("windows_ocr", "Windows Native OCR (WinRT)"),
+    ("tesseract", "Tesseract OCR (Đa nền tảng)"),
+];
+const OCR_LANG_CHOICES: &[(&str, &str)] = &[
+    ("en", "Tiếng Anh (en)"),
+    ("vi", "Tiếng Việt (vi)"),
+    ("ja", "Tiếng Nhật (ja)"),
+    ("ko", "Tiếng Hàn (ko)"),
+    ("zh", "Tiếng Trung (zh)"),
+];
+
+// ============================================================================
+// 1. Settings Dialog
+// ============================================================================
+
+/// Tab selection inside [`SettingsDialogState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    EnginesAndOcr,
+    Pet,
+}
+
+/// Live connection test state for Microsoft Azure Translator Free F0.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AzureTestStatus {
+    #[default]
+    Idle,
+    Testing,
+    Success(String),
+    Error(String),
+}
+
+/// Actions emitted by [`SettingsDialogState::render`].
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum SettingsAction {
+    Save(AppConfig),
+    TestAzure {
+        key: String,
+        region: String,
+        endpoint: String,
+    },
+    Close,
+}
+
+/// 3-tab Settings dialog state with Azure Free F0 configuration card and live animated pet preview.
+pub struct SettingsDialogState {
+    pub open: bool,
+    pub active_tab: SettingsTab,
+    pub draft: AppConfig,
+    pub show_azure_key: bool,
+    pub azure_test_status: AzureTestStatus,
+
+    // Live animated pet preview state (Tab 3)
+    preview_sprites: SpriteManager,
+    preview_key: (String, String),
+    pub preview_state: PetState,
+    preview_elapsed: f32,
+    preview_frame_idx: usize,
+    preview_textures: Vec<Option<TextureHandle>>,
+    preview_texture_state: PetState,
+}
+
+impl SettingsDialogState {
+    /// Creates a new [`SettingsDialogState`] seeded from `config`.
+    pub fn new(config: &AppConfig) -> Self {
+        let preview_sprites = SpriteManager::new(&config.pet_skin, &config.custom_skin_dir, 112);
+        let key = (config.pet_skin.clone(), config.custom_skin_dir.clone());
+        Self {
+            open: false,
+            active_tab: SettingsTab::General,
+            draft: config.clone(),
+            show_azure_key: false,
+            azure_test_status: AzureTestStatus::Idle,
+            preview_sprites,
+            preview_key: key,
+            preview_state: PetState::Idle,
+            preview_elapsed: 0.0,
+            preview_frame_idx: 0,
+            preview_textures: Vec::new(),
+            preview_texture_state: PetState::Idle,
+        }
+    }
+
+    /// Opens the dialog with a fresh copy of `config`.
+    pub fn open_with(&mut self, config: &AppConfig) {
+        self.draft = config.clone();
+        self.open = true;
+        self.azure_test_status = AzureTestStatus::Idle;
+        self.sync_preview_sprites();
+    }
+
+    /// Marks the Azure F0 test badge as actively running.
+    pub fn set_azure_testing(&mut self) {
+        self.azure_test_status = AzureTestStatus::Testing;
+    }
+
+    /// Updates the live Azure F0 connection test badge with a success or error result.
+    pub fn set_azure_test_result(&mut self, ok: bool, message: impl Into<String>) {
+        self.azure_test_status = if ok {
+            AzureTestStatus::Success(message.into())
+        } else {
+            AzureTestStatus::Error(message.into())
+        };
+    }
+
+    /// Renders the 3-tab Settings dialog and emits [`SettingsAction`]s.
+    pub fn render(
+        &mut self,
+        ctx: &Context,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+    ) -> Vec<SettingsAction> {
+        let mut actions = Vec::new();
+        if !self.open {
+            return actions;
+        }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.open = false;
+            actions.push(SettingsAction::Close);
+            return actions;
+        }
+
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(580.0);
+
+            // Header + Close
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("⚙ Cài đặt Pili Translator")
+                        .size(18.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("×").size(16.0).strong())
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        self.open = false;
+                        actions.push(SettingsAction::Close);
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // 3 Clean Segmented Tabs
+            ui.horizontal_wrapped(|ui| {
+                tab_button(
+                    ui,
+                    palette,
+                    &mut self.active_tab,
+                    SettingsTab::General,
+                    "🌐 Chung & Ngôn ngữ",
+                );
+                tab_button(
+                    ui,
+                    palette,
+                    &mut self.active_tab,
+                    SettingsTab::EnginesAndOcr,
+                    "⚡ Engine, Azure F0 & OCR",
+                );
+                tab_button(
+                    ui,
+                    palette,
+                    &mut self.active_tab,
+                    SettingsTab::Pet,
+                    "🐱 Con Pet",
+                );
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            let scroll_max_h = (ui.available_height() - 56.0).max(260.0);
+            ScrollArea::vertical()
+                .id_salt("pili_settings_scroll")
+                .max_height(scroll_max_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::NONE
+                        .inner_margin(Margin {
+                            left: 0,
+                            right: 12,
+                            top: 0,
+                            bottom: 2,
+                        })
+                        .show(ui, |ui| match self.active_tab {
+                            SettingsTab::General => self.render_general_tab(ui, palette),
+                            SettingsTab::EnginesAndOcr => {
+                                self.render_engines_tab(ui, palette, &mut actions);
+                            }
+                            SettingsTab::Pet => self.render_pet_tab(ctx, ui, palette),
+                        });
+                });
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            // Footer buttons
+            ui.horizontal(|ui| {
+                if ui.button("Khôi phục mặc định").clicked() {
+                    let preserved_key = self.draft.azure_translator_key.clone();
+                    self.draft = AppConfig::default();
+                    self.draft.azure_translator_key = preserved_key;
+                    self.sync_preview_sprites();
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(primary_button(palette, "✔ Lưu cài đặt")).clicked() {
+                        actions.push(SettingsAction::Save(self.draft.clone()));
+                        self.open = false;
+                    }
+                    if ui.button("Hủy").clicked() {
+                        self.open = false;
+                        actions.push(SettingsAction::Close);
+                    }
+                });
+            });
+        });
+
+        actions
+    }
+
+    fn render_general_tab(&mut self, ui: &mut Ui, palette: &ThemePalette) {
+        subcard_frame(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Ngôn ngữ & Dịch thông minh")
+                    .size(14.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            ui.add_space(6.0);
+
+            Grid::new("pili_settings_lang_grid")
+                .num_columns(2)
+                .spacing([14.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Ngôn ngữ chính (đích mặc định):");
+                    ComboBox::from_id_salt("pili_cfg_primary_lang")
+                        .width(210.0)
+                        .selected_text(language_label(&self.draft.primary_lang))
+                        .show_ui(ui, |ui| {
+                            for &code in LANG_OPTIONS {
+                                ui.selectable_value(
+                                    &mut self.draft.primary_lang,
+                                    code.to_string(),
+                                    language_label(code),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Ngôn ngữ phụ (dịch ngược):");
+                    ComboBox::from_id_salt("pili_cfg_secondary_lang")
+                        .width(210.0)
+                        .selected_text(language_label(&self.draft.secondary_lang))
+                        .show_ui(ui, |ui| {
+                            for &code in LANG_OPTIONS {
+                                ui.selectable_value(
+                                    &mut self.draft.secondary_lang,
+                                    code.to_string(),
+                                    language_label(code),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Giao diện (Theme):");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut self.draft.theme,
+                            "dark".to_string(),
+                            "Tối (Catppuccin Dark)",
+                        );
+                        ui.selectable_value(
+                            &mut self.draft.theme,
+                            "light".to_string(),
+                            "Sáng (Crisp Light)",
+                        );
+                    });
+                    ui.end_row();
+                });
+
+            ui.add_space(6.0);
+            ui.checkbox(
+                &mut self.draft.auto_bidirectional,
+                "Tự động dịch hai chiều (Anh ↔ Việt khi phát hiện tiếng Việt)",
+            );
+            ui.checkbox(
+                &mut self.draft.enable_double_copy_translate,
+                "Dịch nhanh khi nhấn Ctrl+C hai lần liên tiếp",
+            );
+            ui.checkbox(
+                &mut self.draft.show_inplace_overlay,
+                "Tự động hiển thị lớp phủ dịch đè (In-place) sau khi khoanh vùng",
+            );
+            ui.checkbox(&mut self.draft.tts_enabled, "Bật đọc phát âm (TTS)");
+        });
+
+        ui.add_space(10.0);
+
+        subcard_frame(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Phím tắt toàn cục & Khung phụ đề Live")
+                    .size(14.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            ui.add_space(6.0);
+
+            Grid::new("pili_settings_hotkeys_grid")
+                .num_columns(2)
+                .spacing([14.0, 7.0])
+                .show(ui, |ui| {
+                    ui.label("Khoanh vùng dịch (Snip):");
+                    ui.add(TextEdit::singleline(&mut self.draft.hotkey_snip).desired_width(140.0));
+                    ui.end_row();
+
+                    ui.label("Dịch Clipboard:");
+                    ui.add(
+                        TextEdit::singleline(&mut self.draft.hotkey_clipboard).desired_width(140.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Bật/tắt khung phụ đề Live:");
+                    ui.add(
+                        TextEdit::singleline(&mut self.draft.hotkey_live_box).desired_width(140.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Chế độ Ghost / Tập trung:");
+                    ui.add(TextEdit::singleline(&mut self.draft.hotkey_ghost).desired_width(140.0));
+                    ui.end_row();
+
+                    ui.label("Hộp nhập văn bản nhanh:");
+                    ui.add(
+                        TextEdit::singleline(&mut self.draft.hotkey_quick_input)
+                            .desired_width(140.0),
+                    );
+                    ui.end_row();
+
+                    ui.label("Chu kỳ quét Live Box (ms):");
+                    ui.add(
+                        Slider::new(&mut self.draft.live_box_interval_ms, 300..=3000)
+                            .suffix(" ms"),
+                    );
+                    ui.end_row();
+                });
+        });
+    }
+
+    fn render_engines_tab(
+        &mut self,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+        actions: &mut Vec<SettingsAction>,
+    ) {
+        // 1. Highlighted Microsoft Azure Translator Free F0 card!
+        Frame::NONE
+            .fill(palette.azure_bg_soft)
+            .stroke(Stroke::new(1.5_f32, palette.azure_blue))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Microsoft Azure Translator Free F0")
+                            .size(15.0)
+                            .strong()
+                            .color(palette.azure_fg),
+                    );
+                    pill_badge(
+                        ui,
+                        "MIỄN PHÍ • 2M ký tự/tháng",
+                        palette.azure_blue,
+                        if palette.is_dark {
+                            Color32::from_rgb(10, 22, 36)
+                        } else {
+                            Color32::WHITE
+                        },
+                    );
+                });
+
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Gói Free F0 trên Azure Portal tặng 2.000.000 ký tự/tháng miễn phí mãi mãi. Dán Key bên dưới (hoặc đặt AZURE_TRANSLATOR_KEY) để ưu tiên chất lượng dịch cao nhất.",
+                        )
+                        .size(12.2)
+                        .color(palette.text_secondary),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+
+                Grid::new("pili_azure_f0_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Azure API Key:").strong());
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                TextEdit::singleline(&mut self.draft.azure_translator_key)
+                                    .password(!self.show_azure_key)
+                                    .hint_text("Dán Key 1 / Key 2 từ Azure Portal...")
+                                    .desired_width(275.0),
+                            );
+                            let toggle_lbl = if self.show_azure_key {
+                                "🔒 Ẩn"
+                            } else {
+                                "👁 Hiện"
+                            };
+                            if ui.button(toggle_lbl).clicked() {
+                                self.show_azure_key = !self.show_azure_key;
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new("Region (Khu vực):").strong());
+                        ui.horizontal(|ui| {
+                            if self.draft.azure_translator_region.trim().is_empty() {
+                                self.draft.azure_translator_region =
+                                    DEFAULT_AZURE_REGION.to_string();
+                            }
+                            ComboBox::from_id_salt("pili_azure_region_combo")
+                                .width(180.0)
+                                .selected_text(&self.draft.azure_translator_region)
+                                .show_ui(ui, |ui| {
+                                    for &region in AZURE_REGIONS {
+                                        let label = if region == DEFAULT_AZURE_REGION {
+                                            format!("{region} (Mặc định VN)")
+                                        } else {
+                                            region.to_string()
+                                        };
+                                        ui.selectable_value(
+                                            &mut self.draft.azure_translator_region,
+                                            region.to_string(),
+                                            label,
+                                        );
+                                    }
+                                });
+                            ui.label(
+                                RichText::new("Khuyên dùng southeastasia")
+                                    .size(11.5)
+                                    .color(palette.text_muted),
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new("Endpoint:").strong());
+                        ui.add(
+                            TextEdit::singleline(&mut self.draft.azure_translator_endpoint)
+                                .hint_text(DEFAULT_AZURE_ENDPOINT)
+                                .desired_width(345.0),
+                        );
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    let is_testing = matches!(self.azure_test_status, AzureTestStatus::Testing);
+                    if ui
+                        .add_enabled(!is_testing, azure_button(palette, "⚡ Test kết nối Azure"))
+                        .clicked()
+                    {
+                        self.azure_test_status = AzureTestStatus::Testing;
+                        let endpoint = if self.draft.azure_translator_endpoint.trim().is_empty() {
+                            DEFAULT_AZURE_ENDPOINT.to_string()
+                        } else {
+                            self.draft.azure_translator_endpoint.trim().to_string()
+                        };
+                        let region = if self.draft.azure_translator_region.trim().is_empty() {
+                            DEFAULT_AZURE_REGION.to_string()
+                        } else {
+                            self.draft.azure_translator_region.trim().to_string()
+                        };
+                        actions.push(SettingsAction::TestAzure {
+                            key: self.draft.azure_translator_key.trim().to_string(),
+                            region,
+                            endpoint,
+                        });
+                    }
+
+                    match &self.azure_test_status {
+                        AzureTestStatus::Idle => {
+                            let env_present = std::env::var("AZURE_TRANSLATOR_KEY")
+                                .map(|v| !v.trim().is_empty())
+                                .unwrap_or(false);
+                            if !self.draft.azure_translator_key.trim().is_empty() || env_present {
+                                pill_badge(
+                                    ui,
+                                    "Sẵn sàng ưu tiên Azure F0",
+                                    palette.success_soft,
+                                    palette.success,
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("Chưa nhập Key • Pili tự dùng các engine miễn phí")
+                                        .size(11.8)
+                                        .color(palette.text_muted),
+                                );
+                            }
+                        }
+                        AzureTestStatus::Testing => {
+                            ui.spinner();
+                            pill_badge(
+                                ui,
+                                "Đang kiểm tra kết nối Azure...",
+                                palette.warning_soft,
+                                palette.warning,
+                            );
+                        }
+                        AzureTestStatus::Success(msg) => {
+                            pill_badge(
+                                ui,
+                                &format!("✔ {msg}"),
+                                palette.success_soft,
+                                palette.success,
+                            );
+                        }
+                        AzureTestStatus::Error(err) => {
+                            pill_badge(
+                                ui,
+                                &format!("✖ {err}"),
+                                palette.danger_soft,
+                                palette.danger,
+                            );
+                        }
+                    }
+                });
+            });
+
+        ui.add_space(10.0);
+
+        // 2. Free Fallback Engines + Optional Local Ollama AI
+        subcard_frame(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Chuỗi dự phòng miễn phí & Ollama AI cục bộ")
+                    .size(14.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Thứ tự tự động:")
+                        .size(12.2)
+                        .color(palette.text_muted),
+                );
+                for eng in &self.draft.translation_engines {
+                    let (bg, fg, lbl) = palette.engine_badge(eng, false);
+                    pill_badge(ui, &lbl, bg, fg);
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.checkbox(
+                &mut self.draft.ollama_enabled,
+                "Bật dịch bằng Ollama AI cục bộ (chạy offline trên máy)",
+            );
+            if self.draft.ollama_enabled {
+                Grid::new("pili_ollama_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Ollama URL:");
+                        ui.add(
+                            TextEdit::singleline(&mut self.draft.ollama_url).desired_width(240.0),
+                        );
+                        ui.end_row();
+                        ui.label("Model:");
+                        ui.add(
+                            TextEdit::singleline(&mut self.draft.ollama_model).desired_width(240.0),
+                        );
+                        ui.end_row();
+                    });
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // 3. OCR Settings
+        subcard_frame(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Nhận dạng chữ trên ảnh (OCR)")
+                    .size(14.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            ui.add_space(6.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Engine OCR:");
+                let current_ocr_label = OCR_ENGINES
+                    .iter()
+                    .find(|(id, _)| *id == self.draft.ocr_engine)
+                    .map(|(_, l)| *l)
+                    .unwrap_or("Tự động");
+                ComboBox::from_id_salt("pili_ocr_engine_combo")
+                    .width(295.0)
+                    .selected_text(current_ocr_label)
+                    .show_ui(ui, |ui| {
+                        for &(id, label) in OCR_ENGINES {
+                            ui.selectable_value(&mut self.draft.ocr_engine, id.to_string(), label);
+                        }
+                    });
+            });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Ngôn ngữ OCR:")
+                        .size(12.5)
+                        .color(palette.text_secondary),
+                );
+                for &(code, label) in OCR_LANG_CHOICES {
+                    let mut active = self.draft.ocr_langs.iter().any(|l| l == code);
+                    if ui.checkbox(&mut active, label).changed() {
+                        if active {
+                            if !self.draft.ocr_langs.iter().any(|l| l == code) {
+                                self.draft.ocr_langs.push(code.to_string());
+                            }
+                        } else if self.draft.ocr_langs.len() > 1 {
+                            self.draft.ocr_langs.retain(|l| l != code);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn render_pet_tab(&mut self, ctx: &Context, ui: &mut Ui, palette: &ThemePalette) {
+        self.sync_preview_sprites();
+
+        // Advance live sprite animation cleanly at ~4.5 fps
+        let dt = ctx.input(|i| {
+            if i.unstable_dt > 0.0 && i.unstable_dt < 1.0 {
+                i.unstable_dt
+            } else {
+                1.0 / 60.0
+            }
+        });
+        self.preview_elapsed += dt;
+        let frame_step = 0.24;
+        if self.preview_elapsed >= frame_step {
+            let count = self.preview_sprites.frame_count(self.preview_state);
+            self.preview_elapsed -= frame_step;
+            self.preview_frame_idx = (self.preview_frame_idx + 1) % count;
+        }
+        ctx.request_repaint_after(Duration::from_millis(80));
+
+        ui.columns(2, |cols| {
+            // Left column: Skin & behavior controls
+            cols[0].vertical(|ui| {
+                subcard_frame(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Chọn nhân vật (Skin)")
+                            .size(14.5)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(6.0);
+
+                    let skins = [
+                        ("mochi_cat", "🐱 Mochi Cat"),
+                        ("shiba_pup", "🐶 Shiba Pup"),
+                        ("pixel_slime", "✨ Pixel Slime"),
+                        ("custom", "🖼 Shimeji PNG/GIF"),
+                    ];
+                    ui.horizontal_wrapped(|ui| {
+                        for (id, label) in skins {
+                            let selected = self.draft.pet_skin == id;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(label)
+                                            .color(if selected {
+                                                palette.accent_violet
+                                            } else {
+                                                palette.text_primary
+                                            })
+                                            .strong(),
+                                    )
+                                    .fill(if selected {
+                                        palette.accent_violet_soft
+                                    } else {
+                                        palette.bg_surface
+                                    })
+                                    .stroke(Stroke::new(
+                                        if selected { 1.4_f32 } else { 1.0_f32 },
+                                        if selected {
+                                            palette.accent_violet
+                                        } else {
+                                            palette.border
+                                        },
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                self.draft.pet_skin = id.to_string();
+                                self.sync_preview_sprites();
+                            }
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Thư mục Shimeji tùy chỉnh (idle.gif / walk.png...):")
+                            .size(12.0)
+                            .color(palette.text_secondary),
+                    );
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut self.draft.custom_skin_dir)
+                                .hint_text("VD: C:\\Skins\\MyShimeji hoặc ~/skins/cat")
+                                .desired_width(ui.available_width()),
+                        )
+                        .changed()
+                    {
+                        self.sync_preview_sprites();
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Kích thước Pet:");
+                        ui.add(Slider::new(&mut self.draft.pet_size, 64..=160).suffix(" px"));
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                subcard_frame(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Hành vi & Nhắc nghỉ mắt")
+                            .size(14.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut self.draft.pet_wander, "Tự đi dạo dọc thanh taskbar");
+                    ui.checkbox(&mut self.draft.pet_gravity, "Trọng lực & nảy khi thả chuột");
+                    ui.checkbox(&mut self.draft.ghost_mode, "Bật chế độ Ghost / Tập trung");
+                    ui.horizontal(|ui| {
+                        ui.label("Độ mờ Ghost:");
+                        ui.add(
+                            Slider::new(&mut self.draft.ghost_opacity, 0.15..=0.85)
+                                .custom_formatter(|v, _| format!("{:.0}%", v * 100.0)),
+                        );
+                    });
+                    ui.checkbox(
+                        &mut self.draft.enable_break_reminder,
+                        "Nhắc uống nước & nghỉ mắt định kỳ",
+                    );
+                    if self.draft.enable_break_reminder {
+                        ui.horizontal(|ui| {
+                            ui.label("Mỗi:");
+                            ui.add(
+                                Slider::new(&mut self.draft.break_reminder_minutes, 15..=120)
+                                    .suffix(" phút"),
+                            );
+                        });
+                    }
+                });
+            });
+
+            // Right column: Live Animated Sprite Preview Card!
+            cols[1].vertical(|ui| {
+                subcard_frame(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("✨ Xem trước nhân vật trực tiếp")
+                                .size(14.0)
+                                .strong()
+                                .color(palette.accent_violet),
+                        );
+                        ui.add_space(6.0);
+
+                        // Checker-tinted preview backdrop so transparency & Zzz shine clearly
+                        let preview_bg = if palette.is_dark {
+                            Color32::from_rgb(24, 26, 40)
+                        } else {
+                            Color32::from_rgb(232, 236, 248)
+                        };
+                        Frame::NONE
+                            .fill(preview_bg)
+                            .stroke(Stroke::new(1.2_f32, palette.border))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::same(14))
+                            .show(ui, |ui| {
+                                let tex = self.preview_texture_handle(ctx);
+                                let tint = if self.preview_state == PetState::Ghost {
+                                    Color32::from_rgba_unmultiplied(
+                                        255,
+                                        255,
+                                        255,
+                                        (self.draft.ghost_opacity * 255.0).round() as u8,
+                                    )
+                                } else {
+                                    Color32::WHITE
+                                };
+                                ui.add(
+                                    Image::new(&tex)
+                                        .fit_to_exact_size(Vec2::splat(112.0))
+                                        .tint(tint),
+                                );
+                            });
+
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Trạng thái: {}",
+                                pet_state_label_vi(self.preview_state)
+                            ))
+                            .size(12.2)
+                            .color(palette.text_secondary),
+                        );
+                        ui.add_space(6.0);
+
+                        // Interactive state switcher buttons
+                        ui.horizontal_wrapped(|ui| {
+                            for &st in PetState::all() {
+                                let selected = self.preview_state == st;
+                                if ui
+                                    .selectable_label(selected, pet_state_short_vi(st))
+                                    .clicked()
+                                {
+                                    self.preview_state = st;
+                                    self.preview_frame_idx = 0;
+                                    self.preview_textures.clear();
+                                    self.preview_texture_state = st;
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        });
+    }
+
+    fn sync_preview_sprites(&mut self) {
+        let key = (
+            self.draft.pet_skin.clone(),
+            self.draft.custom_skin_dir.clone(),
+        );
+        if self.preview_key != key {
+            self.preview_sprites =
+                SpriteManager::new(&self.draft.pet_skin, &self.draft.custom_skin_dir, 112);
+            self.preview_key = key;
+            self.preview_frame_idx = 0;
+            self.preview_textures.clear();
+        }
+    }
+
+    fn preview_texture_handle(&mut self, ctx: &Context) -> TextureHandle {
+        let count = self.preview_sprites.frame_count(self.preview_state);
+        let idx = self.preview_frame_idx % count;
+        if self.preview_texture_state != self.preview_state || self.preview_textures.len() != count
+        {
+            self.preview_textures = vec![None; count];
+            self.preview_texture_state = self.preview_state;
+        }
+        if let Some(existing) = &self.preview_textures[idx] {
+            return existing.clone();
+        }
+        let img = self
+            .preview_sprites
+            .get_frame_rgba(self.preview_state, idx, false);
+        let handle = ctx.load_texture(
+            format!(
+                "pili_settings_preview_{}_{}_{}",
+                self.draft.pet_skin,
+                self.preview_state.as_str(),
+                idx
+            ),
+            (*img).clone(),
+            TextureOptions::LINEAR,
+        );
+        self.preview_textures[idx] = Some(handle.clone());
+        handle
+    }
+}
+
+fn tab_button(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    active: &mut SettingsTab,
+    target: SettingsTab,
+    label: &str,
+) {
+    let selected = *active == target;
+    let fill = if selected {
+        palette.accent_violet_soft
+    } else {
+        palette.bg_elevated
+    };
+    let fg = if selected {
+        palette.accent_violet
+    } else {
+        palette.text_secondary
+    };
+    let stroke = if selected {
+        Stroke::new(1.3_f32, palette.accent_violet)
+    } else {
+        Stroke::new(1.0_f32, palette.border)
+    };
+    if ui
+        .add(
+            egui::Button::new(RichText::new(label).color(fg).strong().size(13.0))
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(CornerRadius::same(9)),
+        )
+        .clicked()
+    {
+        *active = target;
+    }
+}
+
+fn pet_state_label_vi(state: PetState) -> &'static str {
+    match state {
+        PetState::Idle => "Thư giãn (Idle)",
+        PetState::Walking => "Đang đi dạo (Walking)",
+        PetState::Sleeping => "Đang ngủ Zzz (Sleeping)",
+        PetState::Dragged => "Bị nhấc lên (Dragged)",
+        PetState::Falling => "Đang rơi xuống (Falling)",
+        PetState::Thinking => "Đang suy nghĩ / OCR (Thinking)",
+        PetState::Speaking => "Vui vẻ báo kết quả (Speaking)",
+        PetState::Ghost => "Chế độ Ghost tập trung",
+    }
+}
+
+fn pet_state_short_vi(state: PetState) -> &'static str {
+    match state {
+        PetState::Idle => "Idle",
+        PetState::Walking => "Đi dạo",
+        PetState::Sleeping => "Ngủ Zzz",
+        PetState::Dragged => "Kéo",
+        PetState::Falling => "Rơi",
+        PetState::Thinking => "Nghĩ",
+        PetState::Speaking => "Vui",
+        PetState::Ghost => "Ghost",
+    }
+}
+
+// ============================================================================
+// 2. History & Vocabulary Dialog
+// ============================================================================
+
+/// Actions emitted by [`HistoryDialogState::render`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum HistoryAction {
+    ToggleFavorite(i64),
+    Delete(i64),
+    ClearNonFavorites,
+    Retranslate(String),
+    Copy(String),
+    ExportCsv(PathBuf, bool),
+    ExportAnki(PathBuf, bool),
+    Close,
+}
+
+/// Searchable History & Favorites Vocabulary notebook with CSV & Anki TSV export actions.
+#[derive(Debug, Clone)]
+pub struct HistoryDialogState {
+    pub open: bool,
+    pub search_query: String,
+    pub favorites_only: bool,
+    pub export_dir: PathBuf,
+    pub status_message: Option<String>,
+}
+
+impl Default for HistoryDialogState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HistoryDialogState {
+    /// Creates a closed [`HistoryDialogState`] with default export directory `~/.pil_translation/exports`.
+    pub fn new() -> Self {
+        let export_dir = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".pil_translation")
+            .join("exports");
+        Self {
+            open: false,
+            search_query: String::new(),
+            favorites_only: false,
+            export_dir,
+            status_message: None,
+        }
+    }
+
+    /// Opens the history dialog.
+    pub fn open(&mut self) {
+        self.open = true;
+        self.status_message = None;
+    }
+
+    /// Sets an informational banner (e.g., after exporting CSV/Anki TSV).
+    pub fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_message = Some(msg.into());
+    }
+
+    /// Filters `items` using Unicode case-insensitive search and the favorites toggle.
+    pub fn filtered_items<'a>(&self, items: &'a [HistoryItem]) -> Vec<&'a HistoryItem> {
+        let query = self.search_query.trim().to_lowercase();
+        items
+            .iter()
+            .filter(|item| !self.favorites_only || item.favorite)
+            .filter(|item| {
+                if query.is_empty() {
+                    return true;
+                }
+                item.source_text.to_lowercase().contains(&query)
+                    || item.translated_text.to_lowercase().contains(&query)
+                    || item.phonetic.to_lowercase().contains(&query)
+                    || item.engine.to_lowercase().contains(&query)
+            })
+            .collect()
+    }
+
+    /// Renders the History & Vocabulary notebook dialog and emits [`HistoryAction`]s.
+    pub fn render(
+        &mut self,
+        ctx: &Context,
+        ui: &mut Ui,
+        items: &[HistoryItem],
+        palette: &ThemePalette,
+    ) -> Vec<HistoryAction> {
+        let mut actions = Vec::new();
+        if !self.open {
+            return actions;
+        }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.open = false;
+            actions.push(HistoryAction::Close);
+            return actions;
+        }
+
+        let filtered = self.filtered_items(items);
+
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(560.0);
+
+            // Title row
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("★ Lịch sử & Sổ từ vựng")
+                        .size(18.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+                pill_badge(
+                    ui,
+                    &format!("{} mục", filtered.len()),
+                    palette.accent_violet_soft,
+                    palette.accent_violet,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("×").size(16.0).strong())
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        self.open = false;
+                        actions.push(HistoryAction::Close);
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+
+            // Search + Favorites toggle
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut self.search_query)
+                        .hint_text("🔍 Tìm từ gốc, nghĩa tiếng Việt, phiên âm IPA...")
+                        .desired_width(380.0),
+                );
+                let fav_lbl = if self.favorites_only {
+                    "⭐ Chỉ từ yêu thích"
+                } else {
+                    "☆ Tất cả lịch sử"
+                };
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(fav_lbl).color(if self.favorites_only {
+                            palette.gold
+                        } else {
+                            palette.text_primary
+                        }))
+                        .fill(if self.favorites_only {
+                            palette.warning_soft
+                        } else {
+                            palette.bg_elevated
+                        }),
+                    )
+                    .clicked()
+                {
+                    self.favorites_only = !self.favorites_only;
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // Export & Cleanup toolbar
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button("Xuất CSV")
+                    .on_hover_text("Xuất sổ từ ra tệp CSV (UTF-8 BOM cho Excel)")
+                    .clicked()
+                {
+                    let filename = if self.favorites_only {
+                        "pili_favorites.csv"
+                    } else {
+                        "pili_history.csv"
+                    };
+                    actions.push(HistoryAction::ExportCsv(
+                        self.export_dir.join(filename),
+                        self.favorites_only,
+                    ));
+                }
+
+                if ui
+                    .button("Xuất Anki TSV")
+                    .on_hover_text("Xuất flashcard Anki (Mặt trước / Mặt sau + IPA)")
+                    .clicked()
+                {
+                    let filename = if self.favorites_only {
+                        "pili_anki_favorites.tsv"
+                    } else {
+                        "pili_anki.tsv"
+                    };
+                    actions.push(HistoryAction::ExportAnki(
+                        self.export_dir.join(filename),
+                        self.favorites_only,
+                    ));
+                }
+
+                if ui
+                    .button("🗑 Xóa lịch sử thường")
+                    .on_hover_text("Xóa các mục chưa gắn sao, giữ nguyên Sổ từ yêu thích")
+                    .clicked()
+                {
+                    actions.push(HistoryAction::ClearNonFavorites);
+                }
+
+                if let Some(msg) = &self.status_message {
+                    pill_badge(ui, msg, palette.success_soft, palette.success);
+                }
+            });
+
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            // Adaptive scrollable history list with right gutter so scrollbar never touches cards
+            let list_max_h = (ui.available_height() - 12.0).max(220.0);
+            ScrollArea::vertical()
+                .id_salt("pili_history_items_scroll")
+                .max_height(list_max_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::NONE
+                        .inner_margin(Margin {
+                            left: 0,
+                            right: 12,
+                            top: 0,
+                            bottom: 2,
+                        })
+                        .show(ui, |ui| {
+                            if filtered.is_empty() {
+                                ui.add_space(24.0);
+                                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                                    let empty_msg = if self.favorites_only {
+                                        "Chưa có từ yêu thích nào. Nhấn ☆ Lưu trên thẻ kết quả để lưu vào Sổ từ!"
+                                    } else if !self.search_query.trim().is_empty() {
+                                        "Không tìm thấy kết quả phù hợp với từ khóa của bạn."
+                                    } else {
+                                        "Chưa có lịch sử dịch nào. Hãy nhấn Alt+Q để khoanh vùng dịch ngay!"
+                                    };
+                                    ui.label(
+                                        RichText::new(empty_msg)
+                                            .size(13.5)
+                                            .color(palette.text_muted),
+                                    );
+                                });
+                                ui.add_space(24.0);
+                                return;
+                            }
+
+                            for item in filtered {
+                                subcard_frame(palette).show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+
+                                    // Row header: lang pill, engine pill, IPA, timestamp, action icons
+                                    ui.horizontal_wrapped(|ui| {
+                                        let pair = format!(
+                                            "{} → {}",
+                                            short_lang_tag(&item.source_lang),
+                                            short_lang_tag(&item.target_lang)
+                                        );
+                                        pill_badge(
+                                            ui,
+                                            &pair,
+                                            palette.accent_violet_soft,
+                                            palette.accent_violet,
+                                        );
+
+                                        let (ebg, efg, elbl) =
+                                            palette.engine_badge(&item.engine, false);
+                                        pill_badge(ui, &elbl, ebg, efg);
+
+                                        if !item.phonetic.trim().is_empty() {
+                                            ui.label(
+                                                RichText::new(&item.phonetic)
+                                                    .size(12.2)
+                                                    .color(palette.accent_teal),
+                                            );
+                                        }
+
+                                        if !item.created_at.trim().is_empty() {
+                                            ui.label(
+                                                RichText::new(&item.created_at)
+                                                    .size(11.0)
+                                                    .color(palette.text_muted),
+                                            );
+                                        }
+
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if let Some(id) = item.id {
+                                                if ui
+                                                    .small_button("🗑")
+                                                    .on_hover_text("Xóa mục này")
+                                                    .clicked()
+                                                {
+                                                    actions.push(HistoryAction::Delete(id));
+                                                }
+                                            }
+
+                                            if ui
+                                                .small_button("⟳")
+                                                .on_hover_text("Dịch lại văn bản này")
+                                                .clicked()
+                                            {
+                                                actions.push(HistoryAction::Retranslate(
+                                                    item.source_text.clone(),
+                                                ));
+                                            }
+
+                                            if ui
+                                                .small_button("Chép")
+                                                .on_hover_text("Chép bản dịch")
+                                                .clicked()
+                                            {
+                                                actions.push(HistoryAction::Copy(
+                                                    item.translated_text.clone(),
+                                                ));
+                                            }
+
+                                            if let Some(id) = item.id {
+                                                let star = if item.favorite { "★" } else { "☆" };
+                                                let col = if item.favorite {
+                                                    palette.gold
+                                                } else {
+                                                    palette.text_muted
+                                                };
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(star)
+                                                                .size(14.5)
+                                                                .color(col),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text("Đánh dấu yêu thích")
+                                                    .clicked()
+                                                {
+                                                    actions
+                                                        .push(HistoryAction::ToggleFavorite(id));
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                    ui.add_space(5.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&item.translated_text)
+                                                .size(14.5)
+                                                .strong()
+                                                .color(palette.text_primary),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&item.source_text)
+                                                .size(12.5)
+                                                .color(palette.text_muted),
+                                        )
+                                        .selectable(true)
+                                        .wrap(),
+                                    );
+                                });
+                                ui.add_space(6.0);
+                            }
+                        });
+                });
+        });
+
+        actions
+    }
+}
+
+// ============================================================================
+// 3. Quick Input Translation Dialog
+// ============================================================================
+
+/// Actions emitted by [`QuickInputState::render`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuickInputAction {
+    Translate {
+        text: String,
+        source_lang: String,
+        target_lang: String,
+    },
+    Close,
+}
+
+/// Fast popup dialog for typing or pasting text directly with language swap & `Ctrl+Enter`.
+#[derive(Debug, Clone)]
+pub struct QuickInputState {
+    pub open: bool,
+    pub text: String,
+    pub source_lang: String,
+    pub target_lang: String,
+    focus_requested: bool,
+}
+
+impl Default for QuickInputState {
+    fn default() -> Self {
+        Self::new("vi")
+    }
+}
+
+impl QuickInputState {
+    /// Creates a closed [`QuickInputState`] targeting `primary_lang`.
+    pub fn new(primary_lang: &str) -> Self {
+        let target = if primary_lang.trim().is_empty() {
+            "vi".to_string()
+        } else {
+            primary_lang.trim().to_string()
+        };
+        Self {
+            open: false,
+            text: String::new(),
+            source_lang: "auto".to_string(),
+            target_lang: target,
+            focus_requested: false,
+        }
+    }
+
+    /// Opens the quick-input popup and requests keyboard focus on the editor.
+    pub fn open_fresh(&mut self) {
+        self.open = true;
+        self.focus_requested = true;
+    }
+
+    /// Smartly swaps source and target languages (handling `auto` sensibly).
+    pub fn swap_languages(&mut self) {
+        if self.source_lang == "auto" {
+            let old_target = self.target_lang.clone();
+            self.source_lang = old_target.clone();
+            self.target_lang = if old_target.eq_ignore_ascii_case("vi") {
+                "en".to_string()
+            } else {
+                "vi".to_string()
+            };
+        } else {
+            std::mem::swap(&mut self.source_lang, &mut self.target_lang);
+        }
+    }
+
+    /// Renders the Quick-Input dialog and emits [`QuickInputAction`]s.
+    pub fn render(
+        &mut self,
+        ctx: &Context,
+        ui: &mut Ui,
+        palette: &ThemePalette,
+    ) -> Vec<QuickInputAction> {
+        let mut actions = Vec::new();
+        if !self.open {
+            return actions;
+        }
+
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.open = false;
+            actions.push(QuickInputAction::Close);
+            return actions;
+        }
+
+        let ctrl_enter =
+            ctx.input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter))
+                || ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
+
+        card_frame(palette).show(ui, |ui| {
+            ui.set_min_width(440.0);
+
+            // Header with language picker + swap + close
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("⌨ Nhập nhanh")
+                        .size(16.0)
+                        .strong()
+                        .color(palette.text_primary),
+                );
+
+                ComboBox::from_id_salt("pili_quick_src")
+                    .width(126.0)
+                    .selected_text(language_label(&self.source_lang))
+                    .show_ui(ui, |ui| {
+                        for &code in QUICK_SOURCE_OPTIONS {
+                            ui.selectable_value(
+                                &mut self.source_lang,
+                                code.to_string(),
+                                language_label(code),
+                            );
+                        }
+                    });
+
+                if ui
+                    .button("⇄")
+                    .on_hover_text("Đảo ngôn ngữ nguồn / đích")
+                    .clicked()
+                {
+                    self.swap_languages();
+                }
+
+                ComboBox::from_id_salt("pili_quick_tgt")
+                    .width(126.0)
+                    .selected_text(language_label(&self.target_lang))
+                    .show_ui(ui, |ui| {
+                        for &code in LANG_OPTIONS {
+                            ui.selectable_value(
+                                &mut self.target_lang,
+                                code.to_string(),
+                                language_label(code),
+                            );
+                        }
+                    });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("×").size(15.0).strong())
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE),
+                        )
+                        .clicked()
+                    {
+                        self.open = false;
+                        actions.push(QuickInputAction::Close);
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+
+            let edit_resp = ui.add(
+                TextEdit::multiline(&mut self.text)
+                    .desired_rows(4)
+                    .desired_width(ui.available_width())
+                    .hint_text("Nhập hoặc dán văn bản tiếng Anh / Việt... (Ctrl+Enter để dịch ngay)"),
+            );
+            if self.focus_requested {
+                edit_resp.request_focus();
+                self.focus_requested = false;
+            }
+
+            ui.add_space(8.0);
+
+            let trimmed = self.text.trim().to_string();
+            let can_submit = !trimmed.is_empty();
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{} ký tự", self.text.chars().count()))
+                        .size(11.8)
+                        .color(palette.text_muted),
+                );
+                if ui.add_enabled(can_submit, egui::Button::new("Xóa")).clicked() {
+                    self.text.clear();
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let submit_clicked = ui
+                        .add_enabled(can_submit, primary_button(palette, "⚡ Dịch ngay (Ctrl+Enter)"))
+                        .clicked();
+                    if can_submit && (submit_clicked || ctrl_enter) {
+                        actions.push(QuickInputAction::Translate {
+                            text: trimmed,
+                            source_lang: self.source_lang.clone(),
+                            target_lang: self.target_lang.clone(),
+                        });
+                        self.open = false;
+                    }
+                });
+            });
+        });
+
+        actions
+    }
+}

@@ -1,0 +1,23 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local runtime state / databases / logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite3
+*.log
+
+# Scratch / preview outputs
+previews/
+*.tmp

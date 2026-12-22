@@ -1,0 +1,98 @@
+name: Build & Test Pili (Pure Rust)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: Test & Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain with Clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux native desktop & OCR dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libxdo-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libxcb-randr0-dev \
+            libxkbcommon-dev \
+            libdbus-1-dev \
+            libgl1-mesa-dri \
+            libssl-dev \
+            pkg-config \
+            tesseract-ocr \
+            tesseract-ocr-eng \
+            tesseract-ocr-vie \
+            xvfb
+
+      - name: Run Clippy (deny warnings)
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run full test suite
+        run: cargo test --all-targets
+
+      - name: Run headless smoke test
+        run: cargo run -- --smoke-test --no-hotkeys
+
+  build-windows:
+    name: Build Windows Portable EXE
+    needs: test
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package PiliTranslator.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Move-Item -Force "target/release/pili-translator.exe" "dist/PiliTranslator.exe"
+          $sizeMb = [Math]::Round((Get-Item "dist/PiliTranslator.exe").Length / 1MB, 2)
+          Write-Host "Built dist/PiliTranslator.exe ($sizeMb MB)"
+
+      - name: Upload Windows Rust EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PiliTranslator-Windows-Rust-exe
+          path: dist/PiliTranslator.exe
+          if-no-files-found: error
+          retention-days: 30
