@@ -1,14 +1,16 @@
-//! 60fps Desktop Pet state-machine, physics, drag/gravity, quick-action bar, and context menu.
+//! 60fps Desktop Companion state-machine, free-floating native OS drag, smooth spring
+//! animations, luminous WLOP medallion aura ring, quick-action dock, and context menu.
 
 use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
 use egui::{
-    Align, Color32, Context, CornerRadius, Frame, Image, Layout, Margin, PointerButton, RichText,
-    Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+    Align, Color32, Context, CornerRadius, CursorIcon, Frame, Image, Layout, Margin, PointerButton,
+    Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
-use crate::assets::SpriteManager;
+use crate::assets::{SpriteManager, WLOP_AVATARS};
 use crate::models::{AppConfig, PetState, ScreenRect};
 
 /// Actions emitted by [`PetController`] for the host application (`PiliApp`) to execute.
@@ -22,14 +24,20 @@ pub enum PetAction {
     OpenSettings,
     ToggleGhost(bool),
     SwitchSkin(String),
+    /// Cycles cleanly to the next embedded WLOP portrait avatar.
+    CycleWlopAvatar,
     HideToTray,
     Quit,
     MoveWindow(f32, f32),
+    /// Hands window movement off to the native OS compositor (zero-jitter DWM drag on Windows).
+    StartNativeDrag,
+    /// Emitted when user finishes moving the pet so its free-floating coordinates can be saved.
+    PositionSettled(f32, f32),
     /// Requests the platform native context menu (unclipped by the small pet viewport on Windows).
     OpenNativeMenu,
 }
 
-/// Pure state-machine + smooth 60fps physics & `egui` renderer for Pili the Desktop Pet.
+/// Pure state-machine + smooth 60fps spring animations & `egui` renderer for Pili.
 pub struct PetController {
     sprites: SpriteManager,
     skin_generation: u64,
@@ -54,6 +62,9 @@ pub struct PetController {
     pub quick_bar_open: bool,
 
     anim_elapsed: f32,
+    visual_time: f32,
+    hover_progress: f32,
+    dock_progress: f32,
     frame_idx: usize,
     inactivity_secs: f32,
     wander_timer: f32,
@@ -65,6 +76,8 @@ pub struct PetController {
     toast_text: Option<String>,
     toast_remaining: f32,
     dragging: bool,
+    native_drag_active: bool,
+    press_origin: Option<Pos2>,
     bounces_remaining: u8,
 }
 
@@ -82,16 +95,20 @@ impl PetController {
         } else {
             PetState::Idle
         };
+        let (pos_x, pos_y, initialized_pos) = match (config.pet_pos_x, config.pet_pos_y) {
+            (Some(x), Some(y)) if x.is_finite() && y.is_finite() => (x, y, true),
+            _ => (0.0, 0.0, false),
+        };
         Self {
             sprites,
             skin_generation: 1,
             textures: HashMap::new(),
-            pos_x: 0.0,
-            pos_y: 0.0,
+            pos_x,
+            pos_y,
             vel_x: 0.0,
             vel_y: 0.0,
             facing_left: false,
-            initialized_pos: false,
+            initialized_pos,
             state: initial_state,
             pet_size: config.pet_size.clamp(48, 220),
             wander_enabled: config.pet_wander,
@@ -100,9 +117,12 @@ impl PetController {
             ghost_opacity: config.ghost_opacity.clamp(0.15, 1.0),
             break_reminder_enabled: config.enable_break_reminder,
             break_reminder_minutes: config.break_reminder_minutes.max(1),
-            sleep_after_secs: 45.0,
+            sleep_after_secs: 90.0,
             quick_bar_open: false,
             anim_elapsed: 0.0,
+            visual_time: 0.0,
+            hover_progress: 0.0,
+            dock_progress: 0.0,
             frame_idx: 0,
             inactivity_secs: 0.0,
             wander_timer: 0.0,
@@ -113,8 +133,39 @@ impl PetController {
             toast_text: None,
             toast_remaining: 0.0,
             dragging: false,
+            native_drag_active: false,
+            press_origin: None,
             bounces_remaining: 1,
         }
+    }
+
+    /// Returns whether the pet already has a saved or initialized desktop position.
+    pub fn has_initialized_pos(&self) -> bool {
+        self.initialized_pos
+    }
+
+    /// Returns whether a native OS drag gesture is currently active.
+    pub fn is_native_drag_active(&self) -> bool {
+        self.native_drag_active
+    }
+
+    /// Updates internal coordinates when the OS compositor moves the pet window natively.
+    pub fn sync_external_position(&mut self, x: f32, y: f32) {
+        if x.is_finite() && y.is_finite() {
+            self.pos_x = x;
+            self.pos_y = y;
+            self.initialized_pos = true;
+        }
+    }
+
+    /// Completes a native OS drag gesture and returns [`PetAction::PositionSettled`] when ready.
+    pub fn finish_native_drag(&mut self, screen_bounds: ScreenRect) -> Option<PetAction> {
+        if !self.native_drag_active {
+            return None;
+        }
+        self.native_drag_active = false;
+        self.end_drag(screen_bounds);
+        Some(PetAction::PositionSettled(self.pos_x, self.pos_y))
     }
 
     /// Synchronizes live settings from [`AppConfig`], reloading sprites only when skin/dir/size changed.
@@ -225,27 +276,29 @@ impl PetController {
         self.toast_text.as_deref()
     }
 
-    /// Computes recommended outer viewport dimensions to accommodate the pet, optional toast,
-    /// and optional quick-action bar cleanly with zero clipping.
+    /// Computes recommended outer viewport dimensions with breathing halo room around the avatar
+    /// plus space for the optional toast pill and sleek quick-action dock.
     pub fn window_size(&self) -> Vec2 {
         let sprite = self.pet_size as f32;
-        let width = (sprite + 44.0).max(if self.quick_bar_open {
-            286.0
+        let aura_pad = 24.0;
+        let dock_visible = self.quick_bar_open || self.dock_progress > 0.02;
+        let width = (sprite + aura_pad).max(if dock_visible {
+            356.0
         } else if self.toast_text.is_some() {
-            260.0
+            280.0
         } else {
-            sprite + 28.0
+            sprite + aura_pad
         });
-        let toast_h = if self.toast_text.is_some() { 42.0 } else { 8.0 };
-        let bar_h = if self.quick_bar_open { 40.0 } else { 8.0 };
-        Vec2::new(width, sprite + toast_h + bar_h)
+        let toast_h = if self.toast_text.is_some() { 42.0 } else { 6.0 };
+        let bar_h = if dock_visible { 46.0 } else { 6.0 };
+        Vec2::new(width, sprite + aura_pad + toast_h + bar_h)
     }
 
     /// Computes the taskbar floor Y coordinate for `screen_bounds` (in logical UI points).
     pub fn floor_y(&self, screen_bounds: ScreenRect) -> f32 {
         let win_h = self.window_size().y;
         let bottom = (screen_bounds.y + screen_bounds.height as i32) as f32;
-        let taskbar_margin = 24.0;
+        let taskbar_margin = 20.0;
         (bottom - win_h - taskbar_margin).max(screen_bounds.y as f32)
     }
 
@@ -308,13 +361,13 @@ impl PetController {
 
         self.pos_x = (self.pos_x + dx).clamp(min_x, max_x);
         self.pos_y = (self.pos_y + dy).clamp(min_y, max_y);
-        if dx.abs() > 0.5 {
+        if dx.abs() > 0.5 && !self.sprites.is_avatar_medallion() {
             self.facing_left = dx < 0.0;
         }
         PetAction::MoveWindow(self.pos_x, self.pos_y)
     }
 
-    /// Ends a user drag operation, entering `Falling` if released above the floor with gravity on.
+    /// Ends a user drag operation, entering `Falling` ONLY if gravity is enabled and above floor.
     pub fn end_drag(&mut self, screen_bounds: ScreenRect) {
         self.dragging = false;
         let floor = self.floor_y(screen_bounds);
@@ -327,7 +380,7 @@ impl PetController {
         }
     }
 
-    /// Deterministic delta-time physics, timers, wandering, auto-sleep, and break reminder tick.
+    /// Deterministic delta-time physics, spring animations, timers, wandering, auto-sleep, and break reminder tick.
     pub fn tick(&mut self, dt_raw: f32, screen_bounds: ScreenRect) -> Vec<PetAction> {
         let dt = dt_raw.clamp(0.0, 0.1);
         let mut actions = Vec::new();
@@ -343,6 +396,17 @@ impl PetController {
             self.pos_y = floor;
             self.initialized_pos = true;
             actions.push(PetAction::MoveWindow(self.pos_x, self.pos_y));
+        }
+
+        // Continuous visual clock (never resets on state change -> zero animation stutter!)
+        self.visual_time += dt;
+
+        // Smooth spring for quick-action dock reveal/hide
+        let dock_target = if self.quick_bar_open { 1.0 } else { 0.0 };
+        let dock_lerp = 1.0 - (-16.0 * dt).exp();
+        self.dock_progress += (dock_target - self.dock_progress) * dock_lerp;
+        if (self.dock_progress - dock_target).abs() < 0.005 {
+            self.dock_progress = dock_target;
         }
 
         // 1. Sprite frame advance
@@ -419,7 +483,7 @@ impl PetController {
                 if self.ghost_mode {
                     self.set_state_internal(PetState::Ghost);
                 } else {
-                    // Gently settle onto taskbar floor if slightly displaced
+                    // Gently settle onto taskbar floor ONLY when gravity is explicitly enabled
                     if self.gravity_enabled && self.pos_y < floor - 4.0 {
                         self.set_state_internal(PetState::Falling);
                     } else {
@@ -433,7 +497,6 @@ impl PetController {
                                 if self.wander_timer >= self.wander_phase_duration {
                                     self.wander_timer = 0.0;
                                     self.wander_phase_duration = 3.2;
-                                    // Pick direction toward interior if near an edge
                                     if self.pos_x <= min_x + 40.0 {
                                         self.wander_dir = 1.0;
                                     } else if self.pos_x >= max_x - 40.0 {
@@ -442,7 +505,9 @@ impl PetController {
                                         self.wander_dir = -self.wander_dir;
                                     }
                                     self.vel_x = self.wander_dir * 54.0;
-                                    self.facing_left = self.vel_x < 0.0;
+                                    if !self.sprites.is_avatar_medallion() {
+                                        self.facing_left = self.vel_x < 0.0;
+                                    }
                                     self.set_state_internal(PetState::Walking);
                                 }
                             } else {
@@ -456,7 +521,9 @@ impl PetController {
                                     self.pos_x = max_x;
                                     self.wander_dir = -1.0;
                                     self.vel_x = -54.0;
-                                    self.facing_left = true;
+                                    if !self.sprites.is_avatar_medallion() {
+                                        self.facing_left = true;
+                                    }
                                 }
                                 if self.wander_timer >= self.wander_phase_duration {
                                     self.wander_timer = 0.0;
@@ -482,7 +549,8 @@ impl PetController {
         actions
     }
 
-    /// Renders the pet sprite, optional toast pill, quick-action bar, and context menu.
+    /// Renders the floating companion avatar, animated aura ring, optional toast pill,
+    /// sleek glass quick-action dock, and context menu.
     pub fn render(
         &mut self,
         ctx: &Context,
@@ -498,50 +566,160 @@ impl PetController {
         });
         let mut actions = self.tick(dt, screen_bounds);
 
-        // Request smooth repaint rate (60fps when moving/falling, lower power during calm idle)
-        let repaint_ms = match self.state {
-            PetState::Walking | PetState::Falling | PetState::Dragged => 16,
-            PetState::Thinking | PetState::Speaking => 33,
-            PetState::Idle | PetState::Sleeping | PetState::Ghost => 120,
+        let is_animating_smoothly = self.hover_progress > 0.01
+            || (self.dock_progress > 0.01 && self.dock_progress < 0.99)
+            || matches!(
+                self.state,
+                PetState::Walking
+                    | PetState::Falling
+                    | PetState::Dragged
+                    | PetState::Thinking
+                    | PetState::Speaking
+            );
+
+        // Smooth 60fps during interactions/active animations, silky 30fps gentle float in calm idle
+        let repaint_ms = if is_animating_smoothly {
+            16
+        } else if self.sprites.is_avatar_medallion() {
+            33
+        } else {
+            66
         };
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            // 1. Mini toast pill above pet
+            // 1. Sleek frosted-glass mini toast pill centered snugly above companion
             if let Some(msg) = self.toast_text.clone() {
-                Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(24, 24, 38, 236))
-                    .stroke(Stroke::new(1.1_f32, Color32::from_rgb(168, 130, 255)))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(msg)
-                                .size(12.0)
-                                .color(Color32::from_rgb(236, 240, 252)),
-                        );
-                    });
+                let fade = (self.toast_remaining / 0.35).clamp(0.0, 1.0);
+                let bg_alpha = (236.0 * fade).round() as u8;
+                let border_alpha = (210.0 * fade).round() as u8;
+                let fg_alpha = (255.0 * fade).round() as u8;
+                let toast_galley = ui.painter().layout_no_wrap(
+                    msg.clone(),
+                    egui::FontId::proportional(11.8),
+                    Color32::WHITE,
+                );
+                let toast_w = (toast_galley.size().x + 24.0).min(ui.available_width() - 8.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(toast_w, 28.0),
+                    Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(15, 20, 36, bg_alpha))
+                            .stroke(Stroke::new(
+                                1.1_f32,
+                                Color32::from_rgba_unmultiplied(134, 174, 255, border_alpha),
+                            ))
+                            .corner_radius(CornerRadius::same(13))
+                            .inner_margin(Margin::symmetric(11, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(msg).size(11.8).color(
+                                        Color32::from_rgba_unmultiplied(236, 242, 255, fg_alpha),
+                                    ),
+                                );
+                            });
+                    },
+                );
                 ui.add_space(3.0);
+            } else {
+                ui.add_space(4.0);
             }
 
-            // 2. Interactive animated sprite
+            // 2. Interactive floating avatar with 60fps spring hover, breathing aura & native OS drag
             let tex = self.texture_for_current_frame(ctx);
-            let sprite_vec = Vec2::splat(self.pet_size as f32);
-            let tint = if self.ghost_mode {
-                Color32::from_rgba_unmultiplied(
-                    255,
-                    255,
-                    255,
-                    (self.ghost_opacity * 255.0).round() as u8,
-                )
+            let slot_size = Vec2::splat(self.pet_size as f32 + 22.0);
+            let (slot_rect, response) = ui.allocate_exact_size(slot_size, Sense::click_and_drag());
+
+            // Smooth exponential hover spring (1.00 -> 1.06 scale)
+            let hovered = response.hovered() || self.dragging || self.native_drag_active;
+            let hover_target = if hovered { 1.0 } else { 0.0 };
+            let hover_lerp = 1.0 - (-14.0 * dt).exp();
+            self.hover_progress += (hover_target - self.hover_progress) * hover_lerp;
+
+            if self.dragging || self.native_drag_active {
+                ctx.set_cursor_icon(CursorIcon::Grabbing);
+            } else if response.hovered() {
+                ctx.set_cursor_icon(CursorIcon::Grab);
+            }
+
+            // Smooth continuous floating sine levitation (pauses softly when hovered/dragged)
+            let float_amp = if matches!(self.state, PetState::Dragged | PetState::Falling) {
+                0.0
             } else {
-                Color32::WHITE
+                2.8 * (1.0 - self.hover_progress * 0.55)
+            };
+            let bob_y = (self.visual_time * 2.1).sin() * float_amp;
+            let scale = 1.0 + 0.055 * self.hover_progress;
+
+            let center = Pos2::new(slot_rect.center().x, slot_rect.center().y + bob_y);
+            let draw_size = Vec2::splat(self.pet_size as f32 * scale);
+            let draw_rect = Rect::from_center_size(center, draw_size);
+
+            let ghost_alpha = if self.ghost_mode {
+                self.ghost_opacity
+            } else {
+                1.0
             };
 
-            let (rect, response) = ui.allocate_exact_size(sprite_vec, Sense::click_and_drag());
-            Image::new(&tex).tint(tint).paint_at(ui, rect);
+            // Paint luminous 60fps medallion halo & orbiting starlight behind/around WLOP avatars
+            if self.sprites.is_avatar_medallion() {
+                paint_medallion_backdrop(
+                    ui.painter(),
+                    center,
+                    draw_size.x * 0.455,
+                    self.state,
+                    self.visual_time,
+                    self.hover_progress,
+                    ghost_alpha,
+                );
+            }
 
-            // Pointer interactions
+            let tint = Color32::from_rgba_unmultiplied(
+                255,
+                255,
+                255,
+                (ghost_alpha * 255.0).round() as u8,
+            );
+            Image::new(&tex).tint(tint).paint_at(ui, draw_rect);
+
+            // Paint crisp foreground luminous rim & orbiting Thinking comet arc over medallion edge
+            if self.sprites.is_avatar_medallion() {
+                paint_medallion_foreground_ring(
+                    ui.painter(),
+                    center,
+                    draw_size.x * 0.455,
+                    self.state,
+                    self.visual_time,
+                    self.hover_progress,
+                    ghost_alpha,
+                );
+            }
+
+            // Pointer interactions with a 4.5px deadzone so click / double-click NEVER collide
+            // with native OS `ViewportCommand::StartDrag`!
+            let primary_down = ctx.input(|i| i.pointer.primary_down());
+            if response.is_pointer_button_down_on() && primary_down {
+                if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                    match self.press_origin {
+                        None => {
+                            self.press_origin = Some(pos);
+                        }
+                        Some(origin)
+                            if !self.native_drag_active && (pos - origin).length() >= 4.5 =>
+                        {
+                            self.press_origin = None;
+                            self.native_drag_active = true;
+                            self.start_drag();
+                            actions.push(PetAction::StartNativeDrag);
+                        }
+                        _ => {}
+                    }
+                }
+            } else {
+                self.press_origin = None;
+            }
+
             if response.double_clicked_by(PointerButton::Primary) {
                 self.inactivity_secs = 0.0;
                 self.quick_bar_open = false;
@@ -549,15 +727,6 @@ impl PetController {
                     self.set_idle();
                 }
                 actions.push(PetAction::Snip);
-            } else if response.drag_started_by(PointerButton::Primary) {
-                self.start_drag();
-            } else if response.dragged_by(PointerButton::Primary) {
-                let delta = response.drag_delta();
-                if delta.length_sq() > 0.0 {
-                    actions.push(self.drag_by(delta.x, delta.y, screen_bounds));
-                }
-            } else if response.drag_stopped_by(PointerButton::Primary) {
-                self.end_drag(screen_bounds);
             } else if response.clicked_by(PointerButton::Primary) {
                 self.inactivity_secs = 0.0;
                 if self.state == PetState::Sleeping {
@@ -577,9 +746,8 @@ impl PetController {
                     actions.push(PetAction::OpenNativeMenu);
                 }
             } else {
-                // Rich Vietnamese right-click context menu (non-Windows)
                 response.context_menu(|ui| {
-                    ui.set_min_width(215.0);
+                    ui.set_min_width(225.0);
                     if ui.button("🔍 Khoanh vùng dịch (Alt+Q)").clicked() {
                         actions.push(PetAction::Snip);
                         ui.close_menu();
@@ -597,6 +765,10 @@ impl PetController {
                         ui.close_menu();
                     }
                     ui.separator();
+                    if ui.button("✨ Đổi Avatar WLOP tiếp theo").clicked() {
+                        actions.push(PetAction::CycleWlopAvatar);
+                        ui.close_menu();
+                    }
                     if ui.button("★ Lịch sử & Sổ từ").clicked() {
                         actions.push(PetAction::OpenHistory);
                         ui.close_menu();
@@ -614,7 +786,18 @@ impl PetController {
                         ui.close_menu();
                     }
 
-                    ui.menu_button("✨ Đổi nhân vật (Skin)", |ui| {
+                    ui.menu_button("✨ Chọn nhân vật / Avatar", |ui| {
+                        for (idx, &(id, label, _)) in WLOP_AVATARS.iter().enumerate() {
+                            let selected = self.sprites.skin_name() == id;
+                            if ui
+                                .selectable_label(selected, format!("✨ {}. {label}", idx + 1))
+                                .clicked()
+                            {
+                                actions.push(PetAction::SwitchSkin(id.to_string()));
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
                         let choices = [
                             ("mochi_cat", "🐱 Mochi Cat"),
                             ("shiba_pup", "🐶 Shiba Pup"),
@@ -648,50 +831,86 @@ impl PetController {
                 });
             }
 
-            // 3. Single-click compact floating quick-action bar
-            if self.quick_bar_open {
-                ui.add_space(3.0);
-                Frame::NONE
-                    .fill(Color32::from_rgba_unmultiplied(24, 24, 38, 240))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(84, 86, 114)))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::symmetric(6, 4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if quick_bar_btn(ui, "Snip", "Khoanh vùng dịch (Alt+Q)", false) {
-                                self.quick_bar_open = false;
-                                actions.push(PetAction::Snip);
-                            }
-                            if quick_bar_btn(ui, "Clip", "Dịch Clipboard (Alt+T)", false) {
-                                self.quick_bar_open = false;
-                                actions.push(PetAction::ClipboardTranslate);
-                            }
-                            if quick_bar_btn(ui, "Live", "Bật/tắt khung phụ đề Live (Alt+L)", false)
-                            {
-                                self.quick_bar_open = false;
-                                actions.push(PetAction::ToggleLiveBox);
-                            }
-                            if quick_bar_btn(ui, "Type", "Nhập văn bản nhanh (Alt+I)", false) {
-                                self.quick_bar_open = false;
-                                actions.push(PetAction::QuickInput);
-                            }
-                            if quick_bar_btn(
-                                ui,
-                                "Ghost",
-                                "Bật/tắt chế độ tập trung Ghost (Alt+G)",
-                                self.ghost_mode,
-                            ) {
-                                let next = !self.ghost_mode;
-                                self.set_ghost_mode(next);
-                                actions.push(PetAction::ToggleGhost(next));
-                            }
-                            if quick_bar_btn(ui, "⚙", "Cài đặt & Microsoft Azure F0", false) {
-                                self.quick_bar_open = false;
-                                actions.push(PetAction::OpenSettings);
-                            }
-                        });
-                    });
+            // 3. Sleek glass floating quick-action dock centered symmetrically below avatar
+            if self.quick_bar_open || self.dock_progress > 0.02 {
+                let p = ease_out_cubic(self.dock_progress);
+                ui.add_space(2.0 + (1.0 - p) * 5.0);
+                let bg_a = (238.0 * p).round() as u8;
+                let rim_a = (190.0 * p).round() as u8;
+                let dock_w = 336.0_f32.min(ui.available_width() - 4.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(dock_w, 36.0),
+                    Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        Frame::NONE
+                            .fill(Color32::from_rgba_unmultiplied(15, 20, 36, bg_a))
+                            .stroke(Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(112, 146, 224, rim_a),
+                            ))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::symmetric(7, 5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if quick_bar_btn(
+                                        ui,
+                                        "Khoanh dịch",
+                                        "Khoanh vùng dịch trực tiếp không chớp màn hình (Alt+Q)",
+                                        true,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::Snip);
+                                    }
+                                    if quick_bar_btn(ui, "Clip", "Dịch Clipboard (Alt+T)", false, p)
+                                    {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::ClipboardTranslate);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
+                                        "Live",
+                                        "Bật/tắt khung phụ đề Live (Alt+L)",
+                                        false,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::ToggleLiveBox);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
+                                        "Nhập",
+                                        "Nhập văn bản nhanh (Alt+I)",
+                                        false,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::QuickInput);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
+                                        "Ảnh",
+                                        "Đổi nhanh Avatar WLOP (1..8)",
+                                        false,
+                                        p,
+                                    ) {
+                                        actions.push(PetAction::CycleWlopAvatar);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
+                                        "⚙",
+                                        "Cài đặt, Bộ sưu tập Avatar & Azure F0",
+                                        false,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::OpenSettings);
+                                    }
+                                });
+                            });
+                    },
+                );
             }
         });
 
@@ -719,20 +938,174 @@ impl PetController {
     }
 }
 
-fn quick_bar_btn(ui: &mut Ui, label: &str, tooltip: &str, active: bool) -> bool {
-    let fill = if active {
-        Color32::from_rgb(124, 88, 232)
-    } else {
-        Color32::from_rgb(44, 46, 66)
+/// Paints soft drop shadow + breathing celestial sapphire/gold aura behind the circular avatar.
+fn paint_medallion_backdrop(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    state: PetState,
+    t: f32,
+    hover: f32,
+    alpha_scale: f32,
+) {
+    let breath = (t * 2.2).sin() * 0.5 + 0.5;
+
+    // Soft floating drop shadow directly below the medallion
+    let shadow_center = Pos2::new(center.x, center.y + 4.5);
+    painter.circle_filled(
+        shadow_center,
+        radius + 2.5,
+        Color32::from_rgba_unmultiplied(6, 10, 22, (74.0 * alpha_scale).round() as u8),
+    );
+
+    // Ambient breathing halo color adapts gracefully to companion mood
+    let (hr, hg, hb, base_a) = match state {
+        PetState::Thinking => (86u8, 198u8, 255u8, 54.0 + breath * 26.0),
+        PetState::Speaking => (250, 208, 98, 56.0 + breath * 28.0),
+        PetState::Dragged => (126, 214, 255, 62.0),
+        PetState::Sleeping | PetState::Ghost => (108, 134, 212, 24.0 + breath * 10.0),
+        _ => (
+            lerp_u8(110, 248, hover * 0.45),
+            lerp_u8(168, 210, hover * 0.45),
+            lerp_u8(255, 132, hover * 0.45),
+            28.0 + breath * 18.0 + hover * 30.0,
+        ),
     };
-    let fg = Color32::from_rgb(236, 240, 252);
+
+    // Multi-step soft radial bloom (outer -> inner)
+    for (expand, weight) in [(8.5_f32, 0.24_f32), (5.0, 0.48), (2.2, 0.85)] {
+        let a = (base_a * weight * alpha_scale).clamp(0.0, 255.0).round() as u8;
+        painter.circle_filled(center, radius + expand, Color32::from_rgba_unmultiplied(hr, hg, hb, a));
+    }
+
+    // Harmonic expanding ripple when Speaking
+    if state == PetState::Speaking {
+        let phase = (t * 1.15).fract();
+        let ripple_r = radius + 2.0 + phase * 9.0;
+        let ripple_a = ((1.0 - phase) * 145.0 * alpha_scale).round() as u8;
+        painter.circle_stroke(
+            center,
+            ripple_r,
+            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(252, 216, 114, ripple_a)),
+        );
+    }
+}
+
+/// Paints the crisp luminous medallion border and 60fps orbiting comet / starlight spark.
+fn paint_medallion_foreground_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    state: PetState,
+    t: f32,
+    hover: f32,
+    alpha_scale: f32,
+) {
+    let ring_r = radius + 0.6;
+    let ring_col = match state {
+        PetState::Thinking => Color32::from_rgba_unmultiplied(
+            116,
+            210,
+            255,
+            (195.0 * alpha_scale).round() as u8,
+        ),
+        PetState::Speaking => Color32::from_rgba_unmultiplied(
+            252,
+            214,
+            110,
+            (215.0 * alpha_scale).round() as u8,
+        ),
+        PetState::Dragged => Color32::from_rgba_unmultiplied(
+            162,
+            228,
+            255,
+            (225.0 * alpha_scale).round() as u8,
+        ),
+        PetState::Sleeping | PetState::Ghost => Color32::from_rgba_unmultiplied(
+            124,
+            148,
+            214,
+            (110.0 * alpha_scale).round() as u8,
+        ),
+        _ => Color32::from_rgba_unmultiplied(
+            lerp_u8(146, 252, hover * 0.65),
+            lerp_u8(186, 218, hover * 0.65),
+            lerp_u8(255, 134, hover * 0.65),
+            ((165.0 + hover * 75.0) * alpha_scale).round() as u8,
+        ),
+    };
+    painter.circle_stroke(center, ring_r, Stroke::new(1.5 + hover * 0.5, ring_col));
+
+    // Smooth 60fps orbiting luminous comet arc while Thinking
+    if state == PetState::Thinking {
+        let head_angle = t * 4.2;
+        let segments = 20usize;
+        let arc_span = PI * 0.85;
+        for i in 0..segments {
+            let f0 = i as f32 / segments as f32;
+            let f1 = (i + 1) as f32 / segments as f32;
+            let a0 = head_angle - f0 * arc_span;
+            let a1 = head_angle - f1 * arc_span;
+            let p0 = Pos2::new(center.x + a0.cos() * (ring_r + 1.4), center.y + a0.sin() * (ring_r + 1.4));
+            let p1 = Pos2::new(center.x + a1.cos() * (ring_r + 1.4), center.y + a1.sin() * (ring_r + 1.4));
+            let tail_fade = (1.0 - f0).powf(1.5);
+            let seg_a = (240.0 * tail_fade * alpha_scale).round() as u8;
+            let seg_col = Color32::from_rgba_unmultiplied(
+                lerp_u8(96, 255, 1.0 - f0),
+                lerp_u8(204, 232, 1.0 - f0),
+                lerp_u8(255, 168, 1.0 - f0),
+                seg_a,
+            );
+            painter.line_segment([p0, p1], Stroke::new(2.4 * tail_fade + 0.7, seg_col));
+        }
+        let tip = Pos2::new(
+            center.x + head_angle.cos() * (ring_r + 1.4),
+            center.y + head_angle.sin() * (ring_r + 1.4),
+        );
+        painter.circle_filled(
+            tip,
+            3.0,
+            Color32::from_rgba_unmultiplied(255, 244, 196, (245.0 * alpha_scale).round() as u8),
+        );
+    } else if !matches!(state, PetState::Sleeping | PetState::Ghost) {
+        // Subtle celestial starlight spark gliding slowly along the circular rim
+        let angle = (t * 0.55) % TAU;
+        let spark = Pos2::new(
+            center.x + angle.cos() * (ring_r + 0.5),
+            center.y + angle.sin() * (ring_r + 0.5),
+        );
+        let glow_a = ((110.0 + hover * 90.0) * alpha_scale).round() as u8;
+        let core_a = ((210.0 + hover * 45.0) * alpha_scale).round() as u8;
+        painter.circle_filled(spark, 3.6, Color32::from_rgba_unmultiplied(250, 214, 118, glow_a));
+        painter.circle_filled(spark, 1.8, Color32::from_rgba_unmultiplied(255, 248, 224, core_a));
+    }
+}
+
+fn quick_bar_btn(ui: &mut Ui, label: &str, tooltip: &str, primary: bool, alpha: f32) -> bool {
+    let fill = if primary {
+        Color32::from_rgba_unmultiplied(92, 128, 246, (238.0 * alpha).round() as u8)
+    } else {
+        Color32::from_rgba_unmultiplied(34, 42, 68, (224.0 * alpha).round() as u8)
+    };
+    let fg = Color32::from_rgba_unmultiplied(242, 246, 255, (255.0 * alpha).round() as u8);
     ui.add(
         egui::Button::new(RichText::new(label).size(11.5).color(fg).strong())
             .fill(fill)
-            .corner_radius(CornerRadius::same(7)),
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(8)),
     )
     .on_hover_text(tooltip)
     .clicked()
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    let t = t.clamp(0.0, 1.0);
+    (a as f32 + (b as f32 - a as f32) * t).round() as u8
 }
 
 const fn state_fps(state: PetState) -> f32 {

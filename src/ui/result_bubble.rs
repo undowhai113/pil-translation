@@ -1,13 +1,17 @@
-//! Smart floating Result Speech Bubble (with Dictionary IPA card & engine switcher)
-//! and In-Place Translation Overlay.
+//! Sleek docked-below frosted-glass Translation Popover (with mini WLOP avatar badge,
+//! animated loading shimmer, dynamic snug height, Dictionary IPA card, & engine switcher)
+//! plus optional In-Place Translation Overlay.
+
+use std::time::Duration;
 
 use egui::{
-    Align, Color32, ComboBox, Context, CornerRadius, Frame, Key, Label, Layout, Margin, RichText,
-    ScrollArea, Sense, Stroke, Ui,
+    pos2, Align, Color32, ColorImage, ComboBox, Context, CornerRadius, Frame, Image, Key, Label,
+    Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextureHandle, TextureOptions,
+    Ui, Vec2, ViewportCommand,
 };
 
 use crate::models::{DictionaryEntry, ScreenRect, TranslationResult};
-use crate::ui::theme::{card_frame, pill_badge, short_lang_tag, subcard_frame, ThemePalette};
+use crate::ui::theme::{pill_badge, short_lang_tag, subcard_frame, ThemePalette};
 
 /// Engine options offered in the on-the-fly re-translate dropdown.
 const RETRANSLATE_ENGINES: &[(&str, &str)] = &[
@@ -61,8 +65,64 @@ pub enum BubbleMode {
     },
 }
 
-/// State & renderer for the sleek floating translation result card.
-#[derive(Debug, Clone)]
+/// Computes the exact logical screen position to dock the translation popover cleanly
+/// **directly underneath** `capture_rect` (so the original text stays 100% visible above it!).
+///
+/// Only flips directly above `capture_rect` when there is insufficient room below and more space
+/// above. When `capture_rect` is `None` (Clipboard / Quick-Input), anchors cleanly beside `pet_pos`.
+pub fn compute_docked_bubble_pos(
+    capture_rect: Option<ScreenRect>,
+    pet_pos: Pos2,
+    bubble_size: Vec2,
+    screen_bounds: ScreenRect,
+) -> Pos2 {
+    let margin = 10.0_f32;
+    let gap = 8.0_f32;
+    let min_x = screen_bounds.x as f32 + margin;
+    let max_x =
+        (screen_bounds.x as f32 + screen_bounds.width as f32 - bubble_size.x - margin).max(min_x);
+    let min_y = screen_bounds.y as f32 + margin;
+    let bottom = screen_bounds.y as f32 + screen_bounds.height as f32;
+    let max_y = (bottom - bubble_size.y - margin).max(min_y);
+
+    if let Some(r) = capture_rect {
+        let rx = r.x as f32;
+        let ry = r.y as f32;
+        let r_bottom = ry + r.height as f32;
+
+        // Align left edge with selection (or keep centered cleanly if selection is wider than bubble)
+        let preferred_x = if r.width as f32 > bubble_size.x {
+            rx + (r.width as f32 - bubble_size.x) * 0.5
+        } else {
+            rx
+        };
+        let x = preferred_x.clamp(min_x, max_x);
+
+        let below_y = r_bottom + gap;
+        let space_below = bottom - margin - below_y;
+        let space_above = ry - gap - min_y;
+
+        let y = if space_below >= bubble_size.y || space_below >= space_above {
+            below_y.clamp(min_y, max_y)
+        } else {
+            (ry - bubble_size.y - gap).clamp(min_y, max_y)
+        };
+        pos2(x, y)
+    } else {
+        // Place neatly above-left of the floating companion
+        let x = (pet_pos.x - bubble_size.x * 0.55).clamp(min_x, max_x);
+        let above_y = pet_pos.y - bubble_size.y - 12.0;
+        let y = if above_y >= min_y {
+            above_y
+        } else {
+            (pet_pos.y + 128.0).clamp(min_y, max_y)
+        };
+        pos2(x, y)
+    }
+}
+
+/// State & renderer for the sleek docked-below frosted-glass translation popover.
+#[derive(Clone)]
 pub struct ResultBubbleState {
     pub visible: bool,
     pub pinned: bool,
@@ -70,6 +130,25 @@ pub struct ResultBubbleState {
     pub source_expanded: bool,
     pub selected_engine: String,
     copied_notice_secs: f32,
+    open_elapsed: f32,
+    shimmer_time: f32,
+    anchor_rect: Option<ScreenRect>,
+    measured_height: Option<f32>,
+    avatar_image: Option<ColorImage>,
+    avatar_generation: u64,
+    avatar_texture: Option<(u64, TextureHandle)>,
+}
+
+impl std::fmt::Debug for ResultBubbleState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResultBubbleState")
+            .field("visible", &self.visible)
+            .field("pinned", &self.pinned)
+            .field("mode", &self.mode)
+            .field("source_expanded", &self.source_expanded)
+            .field("selected_engine", &self.selected_engine)
+            .finish()
+    }
 }
 
 impl Default for ResultBubbleState {
@@ -88,18 +167,48 @@ impl ResultBubbleState {
             source_expanded: false,
             selected_engine: "google_free".to_string(),
             copied_notice_secs: 0.0,
+            open_elapsed: 0.0,
+            shimmer_time: 0.0,
+            anchor_rect: None,
+            measured_height: None,
+            avatar_image: None,
+            avatar_generation: 0,
+            avatar_texture: None,
         }
     }
 
-    /// Shows a smooth loading state while OCR/translation executes asynchronously.
+    /// Sets the mini circular avatar displayed inside the popover header (matching the active skin).
+    pub fn set_avatar_image(&mut self, image: ColorImage) {
+        self.avatar_image = Some(image);
+        self.avatar_generation = self.avatar_generation.wrapping_add(1);
+        self.avatar_texture = None;
+    }
+
+    /// Records the desktop selection rectangle this popover is docked underneath.
+    pub fn set_anchor_rect(&mut self, rect: Option<ScreenRect>) {
+        self.anchor_rect = rect;
+    }
+
+    /// Returns the desktop selection rectangle this popover is anchored to, if any.
+    pub fn anchor_rect(&self) -> Option<ScreenRect> {
+        self.anchor_rect
+    }
+
+    /// Shows a sleek compact shimmer loading popover while OCR/translation runs asynchronously.
     pub fn show_loading(&mut self, source_preview: impl Into<String>) {
+        let was_visible = self.is_visible();
         self.visible = true;
+        if !was_visible {
+            self.open_elapsed = 0.0;
+        }
+        self.shimmer_time = 0.0;
+        self.measured_height = None;
         self.mode = BubbleMode::Loading {
             source_preview: source_preview.into(),
         };
     }
 
-    /// Displays a completed [`TranslationResult`] with optional history ID, favorite flag, and capture rect.
+    /// Displays a completed [`TranslationResult`] docked compactly under `capture_rect`.
     pub fn show_result(
         &mut self,
         result: TranslationResult,
@@ -107,10 +216,18 @@ impl ResultBubbleState {
         favorite: bool,
         capture_rect: Option<ScreenRect>,
     ) {
+        let was_visible = self.is_visible();
         self.visible = true;
-        self.source_expanded = result.source_text.chars().count() <= 110;
+        if !was_visible {
+            self.open_elapsed = 0.0;
+        }
+        // When docked directly under snipped screen text, keep source collapsed by default so
+        // the popover stays ultra-compact while the original text sits visibly right above it!
+        self.source_expanded = capture_rect.is_none() && result.source_text.chars().count() <= 100;
         self.selected_engine = normalize_engine_id(&result.engine);
         self.copied_notice_secs = 0.0;
+        self.anchor_rect = capture_rect;
+        self.measured_height = None;
         self.mode = BubbleMode::Result {
             result,
             history_id,
@@ -119,9 +236,14 @@ impl ResultBubbleState {
         };
     }
 
-    /// Displays a friendly error banner inside the bubble.
+    /// Displays a friendly error banner inside the popover.
     pub fn show_error(&mut self, message: impl Into<String>, source_text: impl Into<String>) {
+        let was_visible = self.is_visible();
         self.visible = true;
+        if !was_visible {
+            self.open_elapsed = 0.0;
+        }
+        self.measured_height = None;
         self.mode = BubbleMode::Error {
             message: message.into(),
             source_text: source_text.into(),
@@ -142,13 +264,15 @@ impl ResultBubbleState {
         }
     }
 
-    /// Hides the bubble immediately (even if pinned).
+    /// Hides the popover immediately (even if pinned).
     pub fn hide(&mut self) {
         self.visible = false;
         self.mode = BubbleMode::Hidden;
+        self.anchor_rect = None;
+        self.measured_height = None;
     }
 
-    /// Dismisses the bubble only when it is not pinned.
+    /// Dismisses the popover only when it is not pinned.
     pub fn dismiss_if_unpinned(&mut self) -> bool {
         if !self.pinned {
             self.hide();
@@ -158,12 +282,57 @@ impl ResultBubbleState {
         }
     }
 
-    /// Returns whether the bubble is currently visible.
+    /// Returns whether the popover is currently visible.
     pub fn is_visible(&self) -> bool {
         self.visible && !matches!(self.mode, BubbleMode::Hidden)
     }
 
-    /// Renders the floating speech bubble card and returns any user-triggered [`BubbleAction`]s.
+    /// Computes a snug, adaptive outer viewport size so short translations stay sleek & compact
+    /// right beneath the captured text while rich Dictionary cards expand gracefully.
+    pub fn preferred_size(&self) -> Vec2 {
+        let base_w = if let Some(r) = self.anchor_rect {
+            (r.width as f32 + 24.0).clamp(436.0, 540.0)
+        } else {
+            470.0
+        };
+
+        match &self.mode {
+            BubbleMode::Hidden => Vec2::new(436.0, 120.0),
+            BubbleMode::Loading { .. } => Vec2::new(base_w.min(440.0), 108.0),
+            BubbleMode::Error { .. } => Vec2::new(base_w.min(460.0), 156.0),
+            BubbleMode::Result { result, .. } => {
+                let width = if result.dictionary.is_some() {
+                    base_w.max(496.0)
+                } else {
+                    base_w
+                };
+
+                if let Some(measured) = self.measured_height {
+                    return Vec2::new(width, measured.clamp(150.0, 468.0));
+                }
+
+                // Smart initial estimate before first layout measurement
+                let mut est_h = 118.0_f32; // header + padding + footer
+                let trans_lines =
+                    ((result.translated_text.chars().count() as f32) / 48.0).ceil().max(1.0);
+                est_h += trans_lines * 24.0;
+                if self.source_expanded && !result.source_text.trim().is_empty() {
+                    est_h += 54.0;
+                } else if !result.source_text.trim().is_empty() {
+                    est_h += 24.0;
+                }
+                if result.dictionary.is_some() {
+                    est_h += 210.0;
+                }
+                if !result.alternatives.is_empty() {
+                    est_h += 42.0;
+                }
+                Vec2::new(width, est_h.clamp(156.0, 468.0))
+            }
+        }
+    }
+
+    /// Renders the frosted-glass docked translation popover and returns any [`BubbleAction`]s.
     pub fn render(
         &mut self,
         ctx: &Context,
@@ -175,9 +344,24 @@ impl ResultBubbleState {
             return actions;
         }
 
+        let dt = ctx.input(|i| {
+            if i.unstable_dt > 0.0 && i.unstable_dt < 0.25 {
+                i.unstable_dt
+            } else {
+                1.0 / 60.0
+            }
+        });
+        self.open_elapsed += dt;
+        self.shimmer_time += dt;
+        let enter_t = ease_out_cubic((self.open_elapsed / 0.17).clamp(0.0, 1.0));
+
+        if enter_t < 0.999 || matches!(self.mode, BubbleMode::Loading { .. }) {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+
         if self.copied_notice_secs > 0.0 {
-            let dt = ctx.input(|i| i.unstable_dt.clamp(0.0, 0.1));
             self.copied_notice_secs = (self.copied_notice_secs - dt).max(0.0);
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
 
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.pinned {
@@ -186,424 +370,526 @@ impl ResultBubbleState {
             return actions;
         }
 
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(360.0);
-            let mode_snapshot = self.mode.clone();
+        // Subtle smooth entrance glide (5px -> 0px)
+        let glide = (1.0 - enter_t) * 5.0;
+        if glide > 0.2 {
+            ui.add_space(glide);
+        }
 
-            match mode_snapshot {
-                BubbleMode::Hidden => {}
-                BubbleMode::Loading { source_preview } => {
-                    self.render_header_simple(ui, palette, "Đang dịch...", &mut actions);
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new("Pili đang nhận dạng & dịch văn bản...")
-                                .size(14.5)
-                                .color(palette.text_primary),
-                        );
-                    });
-                    if !source_preview.trim().is_empty() {
-                        ui.add_space(8.0);
-                        subcard_frame(palette).show(ui, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(truncate_chars(&source_preview, 180))
-                                        .size(12.5)
-                                        .color(palette.text_muted),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    }
-                }
-                BubbleMode::Error {
-                    message,
-                    source_text,
-                } => {
-                    self.render_header_simple(ui, palette, "Không thể dịch", &mut actions);
-                    ui.add_space(8.0);
-                    Frame::NONE
-                        .fill(palette.danger_soft)
-                        .stroke(Stroke::new(1.0_f32, palette.danger))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(message)
-                                        .size(13.5)
-                                        .color(palette.danger),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    if !source_text.trim().is_empty() {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("⟳ Thử lại với Google Free").clicked() {
-                                actions.push(BubbleAction::Retranslate {
-                                    text: source_text.clone(),
-                                    engine: "google_free".to_string(),
-                                });
-                            }
-                            if ui.button("Chép văn bản gốc").clicked() {
-                                actions.push(BubbleAction::CopyText(source_text));
-                            }
-                        });
-                    }
-                }
-                BubbleMode::Result {
-                    result,
-                    history_id,
-                    mut favorite,
-                    capture_rect,
-                } => {
-                    // 1. Header: lang pill + engine pill + code pill | Pin + Close
-                    ui.horizontal(|ui| {
-                        let lang_pair = format!(
-                            "{} → {}",
-                            short_lang_tag(&result.source_lang),
-                            short_lang_tag(&result.target_lang)
-                        );
-                        pill_badge(
+        let glass_fill = if palette.is_dark {
+            Color32::from_rgba_unmultiplied(15, 20, 36, (242.0 * enter_t).round() as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, (248.0 * enter_t).round() as u8)
+        };
+        let glass_border = if palette.is_dark {
+            Color32::from_rgba_unmultiplied(122, 164, 245, (148.0 * enter_t).round() as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(124, 96, 232, (118.0 * enter_t).round() as u8)
+        };
+
+        let avatar_tex = self.ensure_avatar_texture(ctx);
+
+        let card_resp = Frame::NONE
+            .fill(glass_fill)
+            .stroke(Stroke::new(1.15_f32, glass_border))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(13, 10))
+            .show(ui, |ui| {
+                ui.set_min_width((ui.available_width()).max(360.0));
+                let mode_snapshot = self.mode.clone();
+
+                match mode_snapshot {
+                    BubbleMode::Hidden => {}
+                    BubbleMode::Loading { source_preview } => {
+                        self.render_header_simple(
+                            ctx,
                             ui,
-                            &lang_pair,
-                            palette.accent_violet_soft,
-                            palette.accent_violet,
+                            palette,
+                            avatar_tex.as_ref(),
+                            "Đang dịch...",
+                            &mut actions,
                         );
-
-                        let (eng_bg, eng_fg, eng_label) =
-                            palette.engine_badge(&result.engine, result.from_cache);
-                        pill_badge(ui, &eng_label, eng_bg, eng_fg);
-
-                        if result.is_code {
-                            pill_badge(ui, "</> Code", palette.accent_teal_soft, palette.accent_teal);
-                        }
-
-                        if result.duration_ms > 0.0 && !result.from_cache {
-                            ui.label(
-                                RichText::new(format!("{:.0}ms", result.duration_ms))
-                                    .size(11.0)
-                                    .color(palette.text_muted),
-                            );
-                        }
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("×").size(15.0).strong())
-                                        .fill(Color32::TRANSPARENT)
-                                        .stroke(Stroke::NONE),
-                                )
-                                .on_hover_text("Đóng (ESC)")
-                                .clicked()
-                            {
-                                self.hide();
-                                actions.push(BubbleAction::Close);
-                            }
-
-                            let pin_fill = if self.pinned {
-                                palette.accent_violet_soft
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-                            let pin_fg = if self.pinned {
-                                palette.accent_violet
-                            } else {
-                                palette.text_muted
-                            };
-                            let pin_label = if self.pinned { "📌 Đã ghim" } else { "📌 Ghim" };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(pin_label).size(12.0).color(pin_fg),
+                        ui.add_space(8.0);
+                        render_shimmer_loading(ui, palette, self.shimmer_time, &source_preview);
+                    }
+                    BubbleMode::Error {
+                        message,
+                        source_text,
+                    } => {
+                        self.render_header_simple(
+                            ctx,
+                            ui,
+                            palette,
+                            avatar_tex.as_ref(),
+                            "Không thể dịch",
+                            &mut actions,
+                        );
+                        ui.add_space(7.0);
+                        Frame::NONE
+                            .fill(palette.danger_soft)
+                            .stroke(Stroke::new(1.0_f32, palette.danger))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(9))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(message).size(13.0).color(palette.danger),
                                     )
-                                    .fill(pin_fill)
-                                    .corner_radius(CornerRadius::same(7)),
-                                )
-                                .on_hover_text("Ghim thẻ kết quả trên màn hình")
-                                .clicked()
-                            {
-                                self.pinned = !self.pinned;
+                                    .wrap(),
+                                );
+                            });
+                        if !source_text.trim().is_empty() {
+                            ui.add_space(7.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("⟳ Thử Google Free").clicked() {
+                                    actions.push(BubbleAction::Retranslate {
+                                        text: source_text.clone(),
+                                        engine: "google_free".to_string(),
+                                    });
+                                }
+                                if ui.button("Chép gốc").clicked() {
+                                    actions.push(BubbleAction::CopyText(source_text));
+                                }
+                            });
+                        }
+                    }
+                    BubbleMode::Result {
+                        result,
+                        history_id,
+                        mut favorite,
+                        capture_rect,
+                    } => {
+                        // 1. Sleek draggable header: mini avatar + lang pair + engine + latency | Pin + Close
+                        let header_resp = ui.horizontal(|ui| {
+                            if let Some(tex) = &avatar_tex {
+                                ui.add(Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
                             }
-                        });
-                    });
+                            let lang_pair = format!(
+                                "{} → {}",
+                                short_lang_tag(&result.source_lang),
+                                short_lang_tag(&result.target_lang)
+                            );
+                            pill_badge(
+                                ui,
+                                &lang_pair,
+                                palette.accent_violet_soft,
+                                palette.accent_violet,
+                            );
 
-                    ui.add_space(8.0);
+                            let (eng_bg, eng_fg, eng_label) =
+                                palette.engine_badge(&result.engine, result.from_cache);
+                            pill_badge(ui, &eng_label, eng_bg, eng_fg);
 
-                    // 2. Adaptive Scrollable Body with right scrollbar gutter
-                    let body_max_h = (ui.available_height() - 64.0).clamp(240.0, 460.0);
-                    ScrollArea::vertical()
-                        .id_salt("pili_result_bubble_body")
-                        .max_height(body_max_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            Frame::NONE
-                                .inner_margin(Margin {
-                                    left: 0,
-                                    right: 12,
-                                    top: 0,
-                                    bottom: 2,
-                                })
-                                .show(ui, |ui| {
-                                    // 2a. Compact collapsible source / OCR text
-                                    if !result.source_text.trim().is_empty() {
-                                        subcard_frame(palette).show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                let toggle_text = if self.source_expanded {
-                                                    "Văn bản gốc (thu gọn)"
-                                                } else {
-                                                    "Văn bản gốc (mở rộng)"
-                                                };
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            RichText::new(toggle_text)
-                                                                .size(11.5)
-                                                                .color(palette.text_muted),
-                                                        )
-                                                        .frame(false),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    self.source_expanded = !self.source_expanded;
-                                                }
-                                            });
-                                            let display_src = if self.source_expanded {
-                                                result.source_text.clone()
-                                            } else {
-                                                truncate_chars(&result.source_text, 96)
-                                            };
-                                            let src_rt = if result.is_code {
-                                                RichText::new(display_src)
-                                                    .monospace()
-                                                    .size(12.5)
-                                                    .color(palette.text_secondary)
-                                            } else {
-                                                RichText::new(display_src)
-                                                    .size(13.0)
-                                                    .color(palette.text_secondary)
-                                            };
-                                            ui.add(Label::new(src_rt).selectable(true).wrap());
-                                        });
-                                        ui.add_space(10.0);
-                                    }
+                            if result.is_code {
+                                pill_badge(
+                                    ui,
+                                    "</> Code",
+                                    palette.accent_teal_soft,
+                                    palette.accent_teal,
+                                );
+                            }
 
-                                    // 2b. Primary translated text (crisp, selectable, wrapped)
-                                    let translated = if result.translated_text.trim().is_empty() {
-                                        "(Không có nội dung dịch)".to_string()
-                                    } else {
-                                        result.translated_text.clone()
-                                    };
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(translated)
-                                                .size(16.5)
-                                                .color(palette.text_primary)
+                            if result.duration_ms > 0.0 && !result.from_cache {
+                                ui.label(
+                                    RichText::new(format!("{:.0}ms", result.duration_ms))
+                                        .size(10.8)
+                                        .color(palette.text_muted),
+                                );
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("×")
+                                                .size(15.0)
+                                                .color(palette.text_secondary)
                                                 .strong(),
                                         )
-                                        .selectable(true)
-                                        .wrap(),
-                                    );
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE),
+                                    )
+                                    .on_hover_text("Đóng (ESC)")
+                                    .clicked()
+                                {
+                                    self.hide();
+                                    actions.push(BubbleAction::Close);
+                                }
 
-                                    // Avoid duplicating IPA phonetic when the Dictionary card already displays it
-                                    let translit = result.transliteration.trim();
-                                    let duplicates_dict_phonetic = result
-                                        .dictionary
-                                        .as_ref()
-                                        .is_some_and(|d| d.phonetic.trim() == translit);
-                                    if !translit.is_empty() && !duplicates_dict_phonetic {
-                                        ui.add_space(3.0);
+                                let pin_fill = if self.pinned {
+                                    palette.accent_violet_soft
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                let pin_fg = if self.pinned {
+                                    palette.accent_violet
+                                } else {
+                                    palette.text_muted
+                                };
+                                let pin_label = if self.pinned { "Đã ghim" } else { "Ghim" };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(pin_label).size(11.5).color(pin_fg),
+                                        )
+                                        .fill(pin_fill)
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(CornerRadius::same(7)),
+                                    )
+                                    .on_hover_text("Ghim thẻ kết quả trên màn hình")
+                                    .clicked()
+                                {
+                                    self.pinned = !self.pinned;
+                                }
+                            });
+                        });
+
+                        // Drag empty header area natively to reposition a pinned popover smoothly
+                        let drag_hdr = ui.interact(
+                            header_resp.response.rect,
+                            ui.id().with("pili_bubble_hdr_drag"),
+                            Sense::drag(),
+                        );
+                        if drag_hdr.drag_started() {
+                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        }
+
+                        ui.add_space(6.0);
+
+                        // 2. Adaptive Scrollable Body — TRANSLATION FIRST right below screen text!
+                        let body_max_h = 336.0_f32;
+                        ScrollArea::vertical()
+                            .id_salt("pili_result_bubble_body")
+                            .max_height(body_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                Frame::NONE
+                                    .inner_margin(Margin {
+                                        left: 0,
+                                        right: 8,
+                                        top: 0,
+                                        bottom: 2,
+                                    })
+                                    .show(ui, |ui| {
+                                        // 2a. Hero translated text right at the top
+                                        let translated = if result.translated_text.trim().is_empty()
+                                        {
+                                            "(Không có nội dung dịch)".to_string()
+                                        } else {
+                                            result.translated_text.clone()
+                                        };
                                         ui.add(
                                             Label::new(
-                                                RichText::new(translit)
-                                                    .size(12.5)
-                                                    .italics()
-                                                    .color(palette.accent_teal),
+                                                RichText::new(translated)
+                                                    .size(16.0)
+                                                    .color(palette.text_primary)
+                                                    .strong(),
                                             )
                                             .selectable(true)
                                             .wrap(),
                                         );
-                                    }
 
-                                    // 2c. Rich Dictionary Card (word + IPA + POS + definitions + examples + synonyms)
-                                    if let Some(dict) = &result.dictionary {
-                                        ui.add_space(10.0);
-                                        render_dictionary_card(
-                                            ui,
-                                            palette,
-                                            dict,
-                                            &result.source_lang,
-                                            &mut actions,
-                                        );
-                                    }
+                                        // Phonetic / transliteration (skip if identical to Dictionary IPA)
+                                        let translit = result.transliteration.trim();
+                                        let duplicates_dict_phonetic = result
+                                            .dictionary
+                                            .as_ref()
+                                            .is_some_and(|d| d.phonetic.trim() == translit);
+                                        if !translit.is_empty() && !duplicates_dict_phonetic {
+                                            ui.add_space(2.0);
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(translit)
+                                                        .size(12.2)
+                                                        .italics()
+                                                        .color(palette.accent_teal),
+                                                )
+                                                .selectable(true)
+                                                .wrap(),
+                                            );
+                                        }
 
-                                    // 2d. Alternative translation chips
-                                    if !result.alternatives.is_empty() {
-                                        ui.add_space(9.0);
-                                        ui.label(
-                                            RichText::new("Bản dịch khác:")
-                                                .size(11.8)
-                                                .color(palette.text_muted),
-                                        );
-                                        ui.add_space(3.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            for alt in result.alternatives.iter().take(6) {
+                                        // 2b. Compact collapsible original/OCR text right underneath
+                                        if !result.source_text.trim().is_empty() {
+                                            ui.add_space(6.0);
+                                            if self.source_expanded {
+                                                subcard_frame(palette).show(ui, |ui| {
+                                                    ui.set_width(ui.available_width());
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("▾ Văn bản gốc")
+                                                                    .size(11.0)
+                                                                    .color(palette.text_muted),
+                                                            )
+                                                            .frame(false),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.source_expanded = false;
+                                                        self.measured_height = None;
+                                                    }
+                                                    let src_rt = if result.is_code {
+                                                        RichText::new(&result.source_text)
+                                                            .monospace()
+                                                            .size(12.2)
+                                                            .color(palette.text_secondary)
+                                                    } else {
+                                                        RichText::new(&result.source_text)
+                                                            .size(12.6)
+                                                            .color(palette.text_secondary)
+                                                    };
+                                                    ui.add(
+                                                        Label::new(src_rt).selectable(true).wrap(),
+                                                    );
+                                                });
+                                            } else {
+                                                let preview_line =
+                                                    truncate_chars(&result.source_text.replace('\n', " "), 66);
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
-                                                            RichText::new(alt)
-                                                                .size(12.0)
-                                                                .color(palette.text_secondary),
+                                                            RichText::new(format!(
+                                                                "▸ Gốc: {preview_line}"
+                                                            ))
+                                                            .size(11.6)
+                                                            .color(palette.text_muted),
                                                         )
-                                                        .fill(palette.bg_elevated)
-                                                        .stroke(Stroke::new(1.0_f32, palette.border))
-                                                        .corner_radius(CornerRadius::same(10)),
+                                                        .frame(false),
                                                     )
-                                                    .on_hover_text("Nhấn để chép")
+                                                    .on_hover_text("Nhấn để mở toàn bộ văn bản gốc")
                                                     .clicked()
                                                 {
-                                                    self.copied_notice_secs = 1.6;
-                                                    actions.push(BubbleAction::CopyText(alt.clone()));
+                                                    self.source_expanded = true;
+                                                    self.measured_height = None;
                                                 }
                                             }
-                                        });
+                                        }
+
+                                        // 2c. Rich Dictionary Card (word + IPA + POS + definitions)
+                                        if let Some(dict) = &result.dictionary {
+                                            ui.add_space(8.0);
+                                            render_dictionary_card(
+                                                ui,
+                                                palette,
+                                                dict,
+                                                &result.source_lang,
+                                                &mut actions,
+                                            );
+                                        }
+
+                                        // 2d. Alternative translation chips
+                                        if !result.alternatives.is_empty() {
+                                            ui.add_space(7.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.label(
+                                                    RichText::new("Nghĩa khác:")
+                                                        .size(11.2)
+                                                        .color(palette.text_muted),
+                                                );
+                                                for alt in result.alternatives.iter().take(5) {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new(alt)
+                                                                    .size(11.6)
+                                                                    .color(palette.text_secondary),
+                                                            )
+                                                            .fill(palette.bg_elevated)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                palette.border,
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(9)),
+                                                        )
+                                                        .on_hover_text("Nhấn để chép")
+                                                        .clicked()
+                                                    {
+                                                        self.copied_notice_secs = 1.6;
+                                                        actions.push(BubbleAction::CopyText(
+                                                            alt.clone(),
+                                                        ));
+                                                    }
+                                                }
+                                            });
+                                        }
+                                    });
+                            });
+
+                        ui.add_space(6.0);
+                        ui.separator();
+                        ui.add_space(5.0);
+
+                        // 3. Sleek Compact Footer Action Bar
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(5.0, 5.0);
+
+                            if compact_footer_btn(ui, palette, "Chép", "Sao chép bản dịch", true) {
+                                self.copied_notice_secs = 1.6;
+                                actions.push(BubbleAction::CopyText(
+                                    result.translated_text.clone(),
+                                ));
+                            }
+
+                            if compact_footer_btn(
+                                ui,
+                                palette,
+                                "Gốc",
+                                "Sao chép văn bản gốc",
+                                false,
+                            ) {
+                                self.copied_notice_secs = 1.6;
+                                actions.push(BubbleAction::CopyText(result.source_text.clone()));
+                            }
+
+                            if compact_footer_btn(ui, palette, "🔊 Nghe", "Đọc phát âm", false) {
+                                let audio_url = result
+                                    .dictionary
+                                    .as_ref()
+                                    .map(|d| d.audio_url.clone())
+                                    .unwrap_or_default();
+                                actions.push(BubbleAction::Speak {
+                                    text: result.source_text.clone(),
+                                    lang: result.source_lang.clone(),
+                                    audio_url,
+                                });
+                            }
+
+                            if let Some(hid) = history_id {
+                                let star_label = if favorite { "★ Đã lưu" } else { "☆ Lưu" };
+                                let star_color = if favorite {
+                                    palette.gold
+                                } else {
+                                    palette.text_primary
+                                };
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(star_label).size(11.8).color(star_color),
+                                        )
+                                        .fill(if favorite {
+                                            palette.warning_soft
+                                        } else {
+                                            palette.bg_elevated
+                                        })
+                                        .corner_radius(CornerRadius::same(7)),
+                                    )
+                                    .on_hover_text("Lưu vào Sổ từ yêu thích")
+                                    .clicked()
+                                {
+                                    favorite = !favorite;
+                                    if let BubbleMode::Result {
+                                        favorite: fav_ref, ..
+                                    } = &mut self.mode
+                                    {
+                                        *fav_ref = favorite;
+                                    }
+                                    actions.push(BubbleAction::ToggleFavorite(hid));
+                                }
+                            }
+
+                            if let Some(rect) = capture_rect {
+                                if compact_footer_btn(
+                                    ui,
+                                    palette,
+                                    "Dịch đè",
+                                    "Hiển thị bản dịch đè lên vùng đã khoanh",
+                                    false,
+                                ) {
+                                    actions.push(BubbleAction::ShowInPlace {
+                                        result: result.clone(),
+                                        rect,
+                                    });
+                                }
+                            }
+
+                            let prev_engine = self.selected_engine.clone();
+                            ComboBox::from_id_salt("pili_bubble_retranslate_engine")
+                                .width(104.0)
+                                .selected_text(engine_display_name(&self.selected_engine))
+                                .show_ui(ui, |ui| {
+                                    for &(id, label) in RETRANSLATE_ENGINES {
+                                        ui.selectable_value(
+                                            &mut self.selected_engine,
+                                            id.to_string(),
+                                            label,
+                                        );
                                     }
                                 });
-                        });
-
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(6.0);
-
-                    // 3. Footer Action Bar (wrapped cleanly so nothing clips!)
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::Vec2::new(6.0, 6.0);
-
-                        if ui
-                            .button("Chép dịch")
-                            .on_hover_text("Sao chép bản dịch vào Clipboard")
-                            .clicked()
-                        {
-                            self.copied_notice_secs = 1.6;
-                            actions.push(BubbleAction::CopyText(result.translated_text.clone()));
-                        }
-
-                        if ui
-                            .button("Chép gốc")
-                            .on_hover_text("Sao chép văn bản gốc")
-                            .clicked()
-                        {
-                            self.copied_notice_secs = 1.6;
-                            actions.push(BubbleAction::CopyText(result.source_text.clone()));
-                        }
-
-                        if ui
-                            .button("🔊 Nghe")
-                            .on_hover_text("Đọc phát âm")
-                            .clicked()
-                        {
-                            let audio_url = result
-                                .dictionary
-                                .as_ref()
-                                .map(|d| d.audio_url.clone())
-                                .unwrap_or_default();
-                            actions.push(BubbleAction::Speak {
-                                text: result.source_text.clone(),
-                                lang: result.source_lang.clone(),
-                                audio_url,
-                            });
-                        }
-
-                        if let Some(hid) = history_id {
-                            let star_label = if favorite { "⭐ Đã lưu" } else { "☆ Lưu" };
-                            let star_color = if favorite {
-                                palette.gold
-                            } else {
-                                palette.text_primary
-                            };
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(star_label).color(star_color),
-                                    )
-                                    .fill(if favorite {
-                                        palette.warning_soft
-                                    } else {
-                                        palette.bg_elevated
-                                    }),
-                                )
-                                .on_hover_text("Lưu vào Sổ từ yêu thích")
-                                .clicked()
-                            {
-                                favorite = !favorite;
-                                if let BubbleMode::Result {
-                                    favorite: fav_ref, ..
-                                } = &mut self.mode
-                                {
-                                    *fav_ref = favorite;
-                                }
-                                actions.push(BubbleAction::ToggleFavorite(hid));
-                            }
-                        }
-
-                        if let Some(rect) = capture_rect {
-                            if ui
-                                .button("🖼 Dịch đè")
-                                .on_hover_text("Hiển thị bản dịch đè ngay trên vùng đã khoanh")
-                                .clicked()
-                            {
-                                actions.push(BubbleAction::ShowInPlace {
-                                    result: result.clone(),
-                                    rect,
+                            if self.selected_engine != prev_engine {
+                                actions.push(BubbleAction::Retranslate {
+                                    text: result.source_text.clone(),
+                                    engine: self.selected_engine.clone(),
                                 });
                             }
-                        }
 
-                        // Engine switcher dropdown to re-translate on the fly
-                        let prev_engine = self.selected_engine.clone();
-                        ComboBox::from_id_salt("pili_bubble_retranslate_engine")
-                            .width(118.0)
-                            .selected_text(engine_display_name(&self.selected_engine))
-                            .show_ui(ui, |ui| {
-                                for &(id, label) in RETRANSLATE_ENGINES {
-                                    ui.selectable_value(&mut self.selected_engine, id.to_string(), label);
-                                }
-                            });
-                        if self.selected_engine != prev_engine {
-                            actions.push(BubbleAction::Retranslate {
-                                text: result.source_text.clone(),
-                                engine: self.selected_engine.clone(),
-                            });
-                        }
-
-                        if self.copied_notice_secs > 0.0 {
-                            ui.label(
-                                RichText::new("✔ Đã chép!")
-                                    .size(12.0)
-                                    .color(palette.success)
-                                    .strong(),
-                            );
-                        }
-                    });
+                            if self.copied_notice_secs > 0.0 {
+                                ui.label(
+                                    RichText::new("✔ Đã chép")
+                                        .size(11.5)
+                                        .color(palette.success)
+                                        .strong(),
+                                );
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            });
+
+        // Paint subtle luminous sapphire-gold top edge hairline accent
+        let card_rect = card_resp.response.rect;
+        if card_rect.width() > 40.0 {
+            let line_y = card_rect.top() + 1.0;
+            let inset = 18.0;
+            let p0 = Pos2::new(card_rect.left() + inset, line_y);
+            let p1 = Pos2::new(card_rect.right() - inset, line_y);
+            ui.painter().line_segment(
+                [p0, p1],
+                Stroke::new(
+                    1.6_f32,
+                    Color32::from_rgba_unmultiplied(150, 198, 255, (145.0 * enter_t).round() as u8),
+                ),
+            );
+        }
+
+        // Track actual rendered card height cleanly so the outer viewport hugs content snugly!
+        let actual_h = card_rect.height() + 6.0;
+        if actual_h.is_finite() && actual_h > 40.0 {
+            self.measured_height = Some(actual_h);
+        }
 
         actions
     }
 
+    fn ensure_avatar_texture(&mut self, ctx: &Context) -> Option<TextureHandle> {
+        if let Some((gen, handle)) = &self.avatar_texture {
+            if *gen == self.avatar_generation {
+                return Some(handle.clone());
+            }
+        }
+        let img = self.avatar_image.as_ref()?;
+        let handle = ctx.load_texture(
+            format!("pili_bubble_avatar_{}", self.avatar_generation),
+            img.clone(),
+            TextureOptions::LINEAR,
+        );
+        self.avatar_texture = Some((self.avatar_generation, handle.clone()));
+        Some(handle)
+    }
+
     fn render_header_simple(
         &mut self,
+        ctx: &Context,
         ui: &mut Ui,
         palette: &ThemePalette,
+        avatar_tex: Option<&TextureHandle>,
         title: &str,
         actions: &mut Vec<BubbleAction>,
     ) {
-        ui.horizontal(|ui| {
+        let hdr = ui.horizontal(|ui| {
+            if let Some(tex) = avatar_tex {
+                ui.add(Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
+            }
             pill_badge(
                 ui,
                 title,
@@ -613,9 +899,14 @@ impl ResultBubbleState {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("×").size(15.0).strong())
-                            .fill(Color32::TRANSPARENT)
-                            .stroke(Stroke::NONE),
+                        egui::Button::new(
+                            RichText::new("×")
+                                .size(15.0)
+                                .color(palette.text_secondary)
+                                .strong(),
+                        )
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE),
                     )
                     .clicked()
                 {
@@ -624,7 +915,95 @@ impl ResultBubbleState {
                 }
             });
         });
+        let drag_hdr = ui.interact(
+            hdr.response.rect,
+            ui.id().with("pili_bubble_simple_drag"),
+            Sense::drag(),
+        );
+        if drag_hdr.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
     }
+}
+
+/// Renders a sleek animated 60fps shimmer loading bar inside the compact docked popover.
+fn render_shimmer_loading(ui: &mut Ui, palette: &ThemePalette, t: f32, source_preview: &str) {
+    ui.horizontal(|ui| {
+        ui.spinner();
+        ui.add_space(4.0);
+        let subtitle = if source_preview.trim().is_empty() {
+            "Đang đọc chữ & dịch ngay bên dưới..."
+        } else {
+            "Đang dịch mượt với AI & Free Engine..."
+        };
+        ui.label(
+            RichText::new(subtitle)
+                .size(13.0)
+                .color(palette.text_secondary),
+        );
+    });
+    ui.add_space(7.0);
+
+    let avail_w = ui.available_width().max(200.0);
+    for (idx, frac) in [(0, 0.94_f32), (1, 0.68_f32)] {
+        let bar_size = Vec2::new(avail_w * frac, 10.0);
+        let (rect, _) = ui.allocate_exact_size(bar_size, Sense::hover());
+        let painter = ui.painter();
+        let base_col = if palette.is_dark {
+            Color32::from_rgba_unmultiplied(44, 56, 92, 170)
+        } else {
+            Color32::from_rgba_unmultiplied(216, 224, 242, 200)
+        };
+        painter.rect_filled(rect, CornerRadius::same(5), base_col);
+
+        // Smooth sweeping highlight wave
+        let phase = ((t * 1.35 + idx as f32 * 0.22).fract() * 1.4) - 0.2;
+        let hi_w = rect.width() * 0.36;
+        let hi_x = rect.left() + phase * rect.width();
+        let hi_rect = Rect::from_min_size(Pos2::new(hi_x, rect.top()), Vec2::new(hi_w, rect.height()))
+            .intersect(rect);
+        if hi_rect.width() > 1.0 {
+            let hi_col = if palette.is_dark {
+                Color32::from_rgba_unmultiplied(134, 184, 255, 115)
+            } else {
+                Color32::from_rgba_unmultiplied(148, 122, 246, 85)
+            };
+            painter.rect_filled(hi_rect, CornerRadius::same(5), hi_col);
+        }
+        if idx == 0 {
+            ui.add_space(5.0);
+        }
+    }
+}
+
+fn compact_footer_btn(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    label: &str,
+    tooltip: &str,
+    primary: bool,
+) -> bool {
+    let fill = if primary {
+        palette.accent_violet_soft
+    } else {
+        palette.bg_elevated
+    };
+    let fg = if primary {
+        if palette.is_dark {
+            Color32::from_rgb(232, 224, 255)
+        } else {
+            palette.accent_violet
+        }
+    } else {
+        palette.text_primary
+    };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.8).color(fg).strong())
+            .fill(fill)
+            .corner_radius(CornerRadius::same(7)),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
 }
 
 fn render_dictionary_card(
@@ -635,7 +1014,7 @@ fn render_dictionary_card(
     actions: &mut Vec<BubbleAction>,
 ) {
     let dict_bg = if palette.is_dark {
-        Color32::from_rgb(35, 36, 54)
+        Color32::from_rgb(24, 30, 52)
     } else {
         Color32::from_rgb(245, 243, 255)
     };
@@ -643,29 +1022,28 @@ fn render_dictionary_card(
         .fill(dict_bg)
         .stroke(Stroke::new(1.0_f32, palette.accent_violet_soft))
         .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin::same(11))
+        .inner_margin(Margin::same(10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            // Dictionary word + IPA phonetic + inline pronounce button
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(&dict.word)
-                        .size(16.0)
+                        .size(15.5)
                         .strong()
                         .color(palette.text_primary),
                 );
                 if !dict.phonetic.trim().is_empty() {
                     ui.label(
                         RichText::new(&dict.phonetic)
-                            .size(13.5)
+                            .size(13.0)
                             .color(palette.accent_teal),
                     );
                 }
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new("🔊").size(13.0).color(palette.accent_violet),
+                            RichText::new("🔊").size(12.5).color(palette.accent_violet),
                         )
                         .fill(palette.accent_violet_soft)
                         .corner_radius(CornerRadius::same(7)),
@@ -682,7 +1060,7 @@ fn render_dictionary_card(
             });
 
             for meaning in dict.meanings.iter().take(4) {
-                ui.add_space(6.0);
+                ui.add_space(5.0);
                 if !meaning.part_of_speech.trim().is_empty() {
                     pill_badge(
                         ui,
@@ -690,14 +1068,14 @@ fn render_dictionary_card(
                         palette.accent_teal_soft,
                         palette.accent_teal,
                     );
-                    ui.add_space(3.0);
+                    ui.add_space(2.0);
                 }
 
                 for (idx, def) in meaning.definitions.iter().take(3).enumerate() {
                     ui.add(
                         Label::new(
                             RichText::new(format!("{}. {}", idx + 1, def))
-                                .size(13.0)
+                                .size(12.8)
                                 .color(palette.text_primary),
                         )
                         .selectable(true)
@@ -709,7 +1087,7 @@ fn render_dictionary_card(
                     ui.add(
                         Label::new(
                             RichText::new(format!("   \"{ex}\""))
-                                .size(12.2)
+                                .size(12.0)
                                 .italics()
                                 .color(palette.text_muted),
                         )
@@ -723,7 +1101,7 @@ fn render_dictionary_card(
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
                             RichText::new("Đồng nghĩa:")
-                                .size(11.5)
+                                .size(11.3)
                                 .color(palette.text_muted),
                         );
                         for syn in meaning.synonyms.iter().take(5) {
@@ -731,7 +1109,7 @@ fn render_dictionary_card(
                                 .add(
                                     egui::Button::new(
                                         RichText::new(syn)
-                                            .size(11.5)
+                                            .size(11.3)
                                             .color(palette.accent_violet),
                                     )
                                     .fill(palette.bg_surface)
@@ -785,7 +1163,7 @@ impl InPlaceOverlayState {
         self.visible
     }
 
-    /// Computes a clean auto-fitted font size (`11.0..=22.0`) based on box area and text length.
+    /// Computes a clean auto-fitted font size (`11.5..=22.0`) based on box area and text length.
     pub fn fitted_font_size(&self, avail_w: f32, avail_h: f32) -> f32 {
         let chars = self.text.chars().count().max(1) as f32;
         let area = (avail_w.max(60.0) * avail_h.max(28.0)) * 0.62;
@@ -805,13 +1183,13 @@ impl InPlaceOverlayState {
 
         let full_rect = ui.available_rect_before_wrap();
         let font_size = self.fitted_font_size(full_rect.width(), full_rect.height());
-        let bg = Color32::from_rgba_unmultiplied(18, 20, 32, 236);
+        let bg = Color32::from_rgba_unmultiplied(15, 20, 36, 238);
 
         let mut closed = false;
         Frame::NONE
             .fill(bg)
-            .stroke(Stroke::new(1.4_f32, palette.accent_violet))
-            .corner_radius(CornerRadius::same(8))
+            .stroke(Stroke::new(1.3_f32, palette.border_accent))
+            .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(10, 7))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
@@ -847,6 +1225,11 @@ impl InPlaceOverlayState {
         }
         closed
     }
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {

@@ -2,4 +2,4 @@
 
 pub mod sprites;
 
-pub use sprites::{SpriteError, SpriteManager};
+pub use sprites::{SpriteError, SpriteManager, WLOP_AVATARS};

@@ -158,10 +158,19 @@ pub struct ScreenRect {
     pub height: u32,
 }
 
+/// Current schema version for [`AppConfig`] smooth upgrades.
+pub const CURRENT_CONFIG_VERSION: u32 = 2;
+
+const fn legacy_config_version() -> u32 {
+    1
+}
+
 /// User-configurable settings for Pili.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    #[serde(default = "legacy_config_version")]
+    pub config_version: u32,
     pub primary_lang: String,
     pub secondary_lang: String,
     pub auto_bidirectional: bool,
@@ -180,6 +189,8 @@ pub struct AppConfig {
     pub pet_size: u32,
     pub pet_wander: bool,
     pub pet_gravity: bool,
+    pub pet_pos_x: Option<f32>,
+    pub pet_pos_y: Option<f32>,
     pub ghost_mode: bool,
     pub ghost_opacity: f32,
     pub break_reminder_minutes: u32,
@@ -200,6 +211,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             primary_lang: "vi".to_string(),
             secondary_lang: "en".to_string(),
             auto_bidirectional: true,
@@ -218,11 +230,13 @@ impl Default for AppConfig {
             ocr_engine: "auto".to_string(),
             ocr_langs: vec!["en".to_string(), "vi".to_string()],
             show_inplace_overlay: false,
-            pet_skin: "mochi_cat".to_string(),
+            pet_skin: "wlop_1".to_string(),
             custom_skin_dir: String::new(),
             pet_size: 96,
-            pet_wander: true,
-            pet_gravity: true,
+            pet_wander: false,
+            pet_gravity: false,
+            pet_pos_x: None,
+            pet_pos_y: None,
             ghost_mode: false,
             ghost_opacity: 0.35,
             break_reminder_minutes: 45,

@@ -15,6 +15,7 @@ pub enum TrayAction {
     LiveBox,
     QuickInput,
     History,
+    CycleAvatar,
     ToggleGhost,
     Settings,
     /// Left-clicking the tray icon or re-launching the app brings Pili onto the visible screen.
@@ -116,6 +117,7 @@ mod win32_tray {
     const CMD_LIVE_BOX: u32 = 1004;
     const CMD_QUICK_INPUT: u32 = 1005;
     const CMD_HISTORY: u32 = 1006;
+    const CMD_CYCLE_AVATAR: u32 = 1011;
     const CMD_GHOST: u32 = 1007;
     const CMD_SETTINGS: u32 = 1008;
     const CMD_TOGGLE_PET: u32 = 1009;
@@ -517,8 +519,9 @@ mod win32_tray {
         append_item(hmenu, CMD_QUICK_INPUT, &labels.quick_input, false);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         append_item(hmenu, CMD_HISTORY, "Lịch sử & Sổ từ", false);
+        append_item(hmenu, CMD_CYCLE_AVATAR, "Đổi Avatar WLOP tiếp theo", false);
         append_item(hmenu, CMD_GHOST, &labels.ghost, labels.ghost_checked);
-        append_item(hmenu, CMD_SETTINGS, "Cài đặt & Azure F0", false);
+        append_item(hmenu, CMD_SETTINGS, "Cài đặt, Avatar & Azure F0", false);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         append_item(
             hmenu,
@@ -554,6 +557,7 @@ mod win32_tray {
             CMD_LIVE_BOX => Some(TrayAction::LiveBox),
             CMD_QUICK_INPUT => Some(TrayAction::QuickInput),
             CMD_HISTORY => Some(TrayAction::History),
+            CMD_CYCLE_AVATAR => Some(TrayAction::CycleAvatar),
             CMD_GHOST => Some(TrayAction::ToggleGhost),
             CMD_SETTINGS => Some(TrayAction::Settings),
             CMD_TOGGLE_PET => Some(TrayAction::TogglePetVisible),
@@ -677,13 +681,14 @@ mod non_windows_tray {
                 None,
             );
             let history_item = MenuItem::new("Lịch sử & Sổ từ", true, None);
+            let cycle_avatar_item = MenuItem::new("Đổi Avatar WLOP tiếp theo", true, None);
             let ghost_item = CheckMenuItem::new(
                 format_label("Chế độ Ghost", &config.hotkey_ghost),
                 true,
                 config.ghost_mode,
                 None,
             );
-            let settings_item = MenuItem::new("Cài đặt & Azure F0", true, None);
+            let settings_item = MenuItem::new("Cài đặt, Avatar & Azure F0", true, None);
             let toggle_pet_item = MenuItem::new("Ẩn Pet xuống khay", true, None);
             let quit_item = MenuItem::new("Thoát Pili", true, None);
 
@@ -693,6 +698,7 @@ mod non_windows_tray {
             action_map.insert(live_box_item.id().clone(), TrayAction::LiveBox);
             action_map.insert(quick_input_item.id().clone(), TrayAction::QuickInput);
             action_map.insert(history_item.id().clone(), TrayAction::History);
+            action_map.insert(cycle_avatar_item.id().clone(), TrayAction::CycleAvatar);
             action_map.insert(ghost_item.id().clone(), TrayAction::ToggleGhost);
             action_map.insert(settings_item.id().clone(), TrayAction::Settings);
             action_map.insert(toggle_pet_item.id().clone(), TrayAction::TogglePetVisible);
@@ -711,6 +717,7 @@ mod non_windows_tray {
                 &quick_input_item,
                 &sep1,
                 &history_item,
+                &cycle_avatar_item,
                 &ghost_item,
                 &settings_item,
                 &sep2,

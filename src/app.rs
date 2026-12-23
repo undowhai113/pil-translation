@@ -3,15 +3,16 @@
 
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use egui::{
-    pos2, vec2, CentralPanel, Context, Frame, Pos2, Vec2, ViewportBuilder, ViewportClass,
+    pos2, vec2, CentralPanel, Color32, Context, Frame, Pos2, Vec2, ViewportBuilder, ViewportClass,
     ViewportCommand, ViewportId,
 };
 use image::DynamicImage;
 use tracing::{debug, info, warn};
 
+use crate::assets::SpriteManager;
 use crate::config::{effective_azure_key, ConfigManager};
 use crate::models::{AppConfig, HistoryItem, OcrResult, ScreenRect, TranslationResult};
 use crate::ocr::{images_changed, OcrManager};
@@ -24,16 +25,24 @@ use crate::storage::HistoryStore;
 use crate::translators::TranslationManager;
 use crate::tts::TtsEngine;
 use crate::ui::{
-    apply_theme, configure_fonts, BubbleAction, HistoryAction, HistoryDialogState,
-    InPlaceOverlayState, LiveBoxAction, LiveBoxState, PetAction, PetController, QuickInputAction,
-    QuickInputState, ResultBubbleState, SettingsAction, SettingsDialogState, SnipEvent,
-    SnipOverlayState, ThemePalette,
+    apply_theme, compute_docked_bubble_pos, configure_fonts, BubbleAction, HistoryAction,
+    HistoryDialogState, InPlaceOverlayState, LiveBoxAction, LiveBoxState, PetAction,
+    PetController, QuickInputAction, QuickInputState, ResultBubbleState, SettingsAction,
+    SettingsDialogState, SnipEvent, SnipOverlayState, ThemePalette,
 };
 
 /// Default visual difference threshold for Live Subtitle Box deduplication.
 pub const LIVE_BOX_DIFF_THRESHOLD: f32 = 4.5;
 
 const FREE_FALLBACK_ENGINES: &[&str] = &["google_free", "lingva_free", "mymemory_free"];
+
+/// Deferred flash-free region capture scheduled immediately after the transparent snip overlay hides.
+#[derive(Debug, Clone, Copy)]
+struct PendingSnipCapture {
+    logical_rect: ScreenRect,
+    scale: f32,
+    ready_at: Instant,
+}
 
 /// Startup options passed from CLI flags to [`PiliApp`].
 #[derive(Debug, Clone, Default)]
@@ -172,6 +181,9 @@ pub struct PiliApp {
     live_box_window_pos: Pos2,
     live_box_window_size: Vec2,
     bubble_anchor_pos: Option<Pos2>,
+    last_bubble_size: Option<Vec2>,
+    bubble_needs_reposition: bool,
+    pending_snip_capture: Option<PendingSnipCapture>,
     quit_requested: bool,
 }
 
@@ -218,9 +230,16 @@ impl PiliApp {
 
         let mut pet = PetController::new(&config);
         if !options.headless {
-            pet.show_toast("Meow! Pili sẵn sàng — Alt+Q khoanh dịch!", 5.0);
+            pet.show_toast("Pili sẵn sàng — Kéo thả tự do • Alt+Q khoanh dịch!", 4.5);
         }
-        pet.reset_to_visible_spot(screen_bounds);
+        if pet.has_initialized_pos() {
+            pet.clamp_to_bounds(screen_bounds);
+        } else {
+            pet.reset_to_visible_spot(screen_bounds);
+        }
+
+        let mut bubble = ResultBubbleState::new();
+        bubble.set_avatar_image(pet.sprites().get_mini_avatar_image(44));
 
         let tray_rgba = pet.sprites().get_tray_icon_rgba();
         let hotkeys = GlobalHotkeyManager::new(&config, options.no_hotkeys || options.headless);
@@ -252,7 +271,7 @@ impl PiliApp {
             tray,
             pet,
             snip: SnipOverlayState::new(),
-            bubble: ResultBubbleState::new(),
+            bubble,
             inplace: InPlaceOverlayState::new(),
             live_box: LiveBoxState::new(),
             settings,
@@ -273,6 +292,9 @@ impl PiliApp {
             live_box_window_pos,
             live_box_window_size: vec2(540.0, 260.0),
             bubble_anchor_pos: None,
+            last_bubble_size: None,
+            bubble_needs_reposition: false,
+            pending_snip_capture: None,
             quit_requested: false,
         })
     }
@@ -300,6 +322,8 @@ impl PiliApp {
 
         let (async_tx, async_rx) = mpsc::channel();
         let pet = PetController::new(&config);
+        let mut bubble = ResultBubbleState::new();
+        bubble.set_avatar_image(pet.sprites().get_mini_avatar_image(44));
         let hotkeys = GlobalHotkeyManager::new(&config, true);
         let tray = TrayController::new(&config, None, true);
         let palette = ThemePalette::for_theme(&config.theme);
@@ -322,7 +346,7 @@ impl PiliApp {
             tray,
             pet,
             snip: SnipOverlayState::new(),
-            bubble: ResultBubbleState::new(),
+            bubble,
             inplace: InPlaceOverlayState::new(),
             live_box: LiveBoxState::new(),
             settings,
@@ -343,6 +367,9 @@ impl PiliApp {
             live_box_window_pos: pos2(200.0, 300.0),
             live_box_window_size: vec2(540.0, 260.0),
             bubble_anchor_pos: None,
+            last_bubble_size: None,
+            bubble_needs_reposition: false,
+            pending_snip_capture: None,
             quit_requested: false,
         })
     }
@@ -410,6 +437,8 @@ impl PiliApp {
                 self.ocr.update_config(self.config.clone());
                 self.tts.update_config(self.config.clone());
                 self.pet.apply_config(&self.config);
+                self.bubble
+                    .set_avatar_image(self.pet.sprites().get_mini_avatar_image(44));
                 self.hotkeys.update_config(&self.config);
                 self.tray.update_from_config(&self.config);
                 let (rgba, w, h) = self.pet.sprites().get_tray_icon_rgba();
@@ -445,26 +474,26 @@ impl PiliApp {
         }
     }
 
-    /// Starts a fullscreen frozen capture for Snip-to-Translate.
+    /// Starts a flash-free transparent live-desktop Snip-to-Translate overlay (zero screen freeze!).
     pub fn trigger_snip(&mut self, ctx: Option<&Context>) {
         self.bubble.dismiss_if_unpinned();
         self.inplace.hide();
-        match ScreenCapture::capture_fullscreen() {
-            Ok((screenshot, phys_rect)) => {
-                let scale = ctx
-                    .map(|c| c.pixels_per_point())
-                    .unwrap_or_else(ScreenCapture::primary_scale_factor);
-                let logical_rect = scale_rect_to_logical(phys_rect, scale);
-                self.snip.begin(screenshot, logical_rect);
-                if let Some(c) = ctx {
-                    c.request_repaint();
-                }
-            }
-            Err(err) => {
-                warn!("Screen capture failed: {err}");
-                self.pet
-                    .show_toast("Không thể chụp màn hình trong phiên này!", 3.2);
-            }
+        self.pending_snip_capture = None;
+
+        let scale = ctx
+            .map(|c| c.pixels_per_point())
+            .filter(|s| *s > 0.5 && s.is_finite())
+            .unwrap_or_else(ScreenCapture::primary_scale_factor);
+        let phys_virtual = ScreenCapture::virtual_screen_rect();
+        let logical_rect = if phys_virtual.width > 0 && phys_virtual.height > 0 {
+            scale_rect_to_logical(phys_virtual, scale)
+        } else {
+            self.screen_bounds
+        };
+
+        self.snip.begin_live(logical_rect);
+        if let Some(c) = ctx {
+            c.request_repaint();
         }
     }
 
@@ -755,6 +784,7 @@ impl PiliApp {
         if let Some(err) = result.error.clone() {
             self.pet.set_idle();
             self.bubble.show_error(err, &result.source_text);
+            self.position_bubble_near(capture_rect);
             return;
         }
 
@@ -771,25 +801,57 @@ impl PiliApp {
 
         self.bubble
             .show_result(result, history_id, false, capture_rect);
+        self.position_bubble_near(capture_rect);
     }
 
     fn position_bubble_near(&mut self, capture_rect: Option<ScreenRect>) {
-        let bounds = self.screen_bounds;
-        let bubble_w = 588.0_f32;
-        let bubble_h = 540.0_f32;
+        self.bubble.set_anchor_rect(capture_rect);
+        let desired_size = self.bubble.preferred_size();
+        let pos = compute_docked_bubble_pos(
+            capture_rect,
+            pos2(self.pet.pos_x, self.pet.pos_y),
+            desired_size,
+            self.screen_bounds,
+        );
+        self.bubble_anchor_pos = Some(pos);
+        self.last_bubble_size = Some(desired_size);
+        self.bubble_needs_reposition = true;
+    }
 
-        let (raw_x, raw_y) = if let Some(r) = capture_rect {
-            (r.x as f32, r.y as f32 + r.height as f32 + 12.0)
-        } else {
-            (self.pet.pos_x - bubble_w * 0.5, self.pet.pos_y - bubble_h - 14.0)
+    fn cycle_wlop_avatar(&mut self) {
+        let (next_id, label, idx) = SpriteManager::next_wlop_skin(&self.config.pet_skin);
+        self.config.pet_skin = next_id.to_string();
+        self.pet
+            .set_skin(next_id, &self.config.custom_skin_dir, self.config.pet_size);
+        self.bubble
+            .set_avatar_image(self.pet.sprites().get_mini_avatar_image(44));
+        let (rgba, w, h) = self.pet.sprites().get_tray_icon_rgba();
+        self.tray.update_icon(rgba, w, h);
+        let _ = self.config_manager.save(&self.config);
+        self.pet
+            .show_toast(format!("✨ Avatar {idx}/8 • {label}"), 2.4);
+    }
+
+    fn poll_pending_snip_capture(&mut self, ctx: &Context) {
+        let Some(pending) = self.pending_snip_capture else {
+            return;
         };
-
-        let min_x = bounds.x as f32 + 12.0;
-        let max_x = (bounds.x as f32 + bounds.width as f32 - bubble_w - 12.0).max(min_x);
-        let min_y = bounds.y as f32 + 12.0;
-        let max_y = (bounds.y as f32 + bounds.height as f32 - bubble_h - 12.0).max(min_y);
-
-        self.bubble_anchor_pos = Some(pos2(raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y)));
+        if Instant::now() < pending.ready_at {
+            ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
+        self.pending_snip_capture = None;
+        let phys_rect = scale_rect_to_physical(pending.logical_rect, pending.scale);
+        match ScreenCapture::capture_region(phys_rect) {
+            Ok(img) => {
+                self.translate_image_async(img, Some(pending.logical_rect), Some(ctx.clone()));
+            }
+            Err(err) => {
+                warn!("Flash-free region capture failed: {err}");
+                self.pet
+                    .show_toast("Không thể chụp vùng màn hình này!", 3.0);
+            }
+        }
     }
 
     fn refresh_history_cache(&mut self) {
@@ -860,6 +922,7 @@ impl PiliApp {
                 TrayAction::LiveBox => self.toggle_live_box(),
                 TrayAction::QuickInput => self.quick_input.open_fresh(),
                 TrayAction::History => self.open_history(),
+                TrayAction::CycleAvatar => self.cycle_wlop_avatar(),
                 TrayAction::ToggleGhost => self.toggle_ghost_mode(!self.config.ghost_mode),
                 TrayAction::Settings => self.open_settings(),
                 TrayAction::BringPetToFront => {
@@ -889,7 +952,7 @@ impl PiliApp {
         self.pet.reset_to_visible_spot(self.screen_bounds);
         self.pet.quick_bar_open = true;
         self.pet
-            .show_toast("Pili đây nè! Click nút hoặc chuột phải nhé!", 3.2);
+            .show_toast("Pili đây nè! Kéo thả tự do • Click mở thanh lệnh!", 3.2);
         let desired_size = self.pet.window_size();
         self.last_pet_window_size = Some((desired_size.x, desired_size.y));
         self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
@@ -915,9 +978,13 @@ impl PiliApp {
                 PetAction::OpenSettings => self.open_settings(),
                 PetAction::OpenNativeMenu => self.tray.show_context_menu_at_cursor(),
                 PetAction::ToggleGhost(enabled) => self.toggle_ghost_mode(enabled),
+                PetAction::CycleWlopAvatar => self.cycle_wlop_avatar(),
                 PetAction::SwitchSkin(skin) => {
                     self.config.pet_skin = skin.clone();
-                    self.pet.set_skin(&skin, &self.config.custom_skin_dir, self.config.pet_size);
+                    self.pet
+                        .set_skin(&skin, &self.config.custom_skin_dir, self.config.pet_size);
+                    self.bubble
+                        .set_avatar_image(self.pet.sprites().get_mini_avatar_image(44));
                     let (rgba, w, h) = self.pet.sprites().get_tray_icon_rgba();
                     self.tray.update_icon(rgba, w, h);
                     let _ = self.config_manager.save(&self.config);
@@ -929,6 +996,15 @@ impl PiliApp {
                 }
                 PetAction::Quit => {
                     self.quit_requested = true;
+                }
+                PetAction::StartNativeDrag => {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                PetAction::PositionSettled(x, y) => {
+                    self.last_pet_window_pos = Some((x, y));
+                    self.config.pet_pos_x = Some(x);
+                    self.config.pet_pos_y = Some(y);
+                    let _ = self.config_manager.save(&self.config);
                 }
                 PetAction::MoveWindow(x, y) => {
                     let should_move = self
@@ -1132,13 +1208,15 @@ impl PiliApp {
     }
 
     fn render_secondary_viewports(&mut self, ctx: &Context) {
-        // 1. Snip-to-Translate fullscreen borderless overlay
+        // 1. Flash-free transparent Snip-to-Translate fullscreen borderless overlay
         if self.snip.is_active() {
             let srect = self.snip.screen_rect();
+            let live_transparent = self.snip.is_live_mode();
             let mut snip_event: Option<SnipEvent> = None;
             let builder = ViewportBuilder::default()
                 .with_title("Pili Snip")
                 .with_decorations(false)
+                .with_transparent(live_transparent)
                 .with_always_on_top()
                 .with_resizable(false)
                 .with_taskbar(false)
@@ -1153,7 +1231,7 @@ impl PiliApp {
                 builder,
                 |ctx, _class| {
                     CentralPanel::default()
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(ctx, |ui| {
                             snip_event = self.snip.render(ctx, ui);
                         });
@@ -1165,6 +1243,16 @@ impl PiliApp {
 
             if let Some(ev) = snip_event {
                 match ev {
+                    SnipEvent::SelectedRegion { rect } => {
+                        // Wait ~55ms after snip overlay closes so Windows DWM removes the tint
+                        // completely before silently capturing only the selected rectangle!
+                        self.pending_snip_capture = Some(PendingSnipCapture {
+                            logical_rect: rect,
+                            scale: ctx.pixels_per_point().max(1.0),
+                            ready_at: Instant::now() + Duration::from_millis(55),
+                        });
+                        ctx.request_repaint_after(Duration::from_millis(20));
+                    }
                     SnipEvent::Captured { image, rect } => {
                         self.translate_image_async(image, Some(rect), Some(ctx.clone()));
                     }
@@ -1175,36 +1263,75 @@ impl PiliApp {
             }
         }
 
-        // 2. Floating transparent ResultBubble card
+        // 2. Sleek compact frosted-glass ResultBubble popover docked directly below captured text
         if self.bubble.is_visible() {
             let mut actions = Vec::new();
+            let initial_size = self.bubble.preferred_size();
             let mut builder = ViewportBuilder::default()
                 .with_title("Pili Translation")
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_always_on_top()
                 .with_taskbar(false)
-                .with_inner_size(vec2(588.0, 540.0))
-                .with_min_inner_size(vec2(480.0, 240.0))
+                .with_inner_size(initial_size)
+                .with_min_inner_size(vec2(380.0, 96.0))
                 .with_resizable(true);
-            if let Some(anchor) = self.bubble_anchor_pos.take() {
-                builder = builder.with_position(anchor);
-            }
+            let anchor_pos = self.bubble_anchor_pos.unwrap_or_else(|| {
+                compute_docked_bubble_pos(
+                    self.bubble.anchor_rect(),
+                    pos2(self.pet.pos_x, self.pet.pos_y),
+                    initial_size,
+                    self.screen_bounds,
+                )
+            });
+            builder = builder.with_position(anchor_pos);
+
+            let mut needs_reposition = self.bubble_needs_reposition;
+            let mut last_size = self.last_bubble_size;
+            let pet_pos = pos2(self.pet.pos_x, self.pet.pos_y);
+            let screen_bounds = self.screen_bounds;
 
             ctx.show_viewport_immediate(
                 ViewportId::from_hash_of("pili_result_bubble"),
                 builder,
                 |ctx, _class| {
                     CentralPanel::default()
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(ctx, |ui| {
                             actions = self.bubble.render(ctx, ui, &self.palette);
                         });
+
+                    // Smoothly keep viewport height snug to card content & anchored below selection
+                    let target_size = self.bubble.preferred_size();
+                    let size_changed = last_size
+                        .map(|prev| {
+                            (prev.x - target_size.x).abs() >= 3.0
+                                || (prev.y - target_size.y).abs() >= 3.0
+                        })
+                        .unwrap_or(true);
+                    if size_changed || needs_reposition {
+                        last_size = Some(target_size);
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(target_size));
+                        if needs_reposition || self.bubble.anchor_rect().is_some() {
+                            let docked_pos = compute_docked_bubble_pos(
+                                self.bubble.anchor_rect(),
+                                pet_pos,
+                                target_size,
+                                screen_bounds,
+                            );
+                            self.bubble_anchor_pos = Some(docked_pos);
+                            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(docked_pos));
+                        }
+                        needs_reposition = false;
+                    }
+
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.bubble.hide();
                     }
                 },
             );
+            self.last_bubble_size = last_size;
+            self.bubble_needs_reposition = needs_reposition;
             self.handle_bubble_actions(actions, ctx);
         }
 
@@ -1431,7 +1558,7 @@ impl PiliApp {
                     width: mon_w,
                     height: usable_h,
                 };
-                if !self.initial_viewport_positioned {
+                if !self.initial_viewport_positioned && !self.pet.has_initialized_pos() {
                     self.pet.reset_to_visible_spot(self.screen_bounds);
                 } else if self.pet.clamp_to_bounds(self.screen_bounds) {
                     self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
@@ -1479,6 +1606,7 @@ impl eframe::App for PiliApp {
         self.sync_logical_screen_bounds(ctx);
         self.drain_async_messages();
         self.poll_platform_events(ctx);
+        self.poll_pending_snip_capture(ctx);
 
         if self.quit_requested {
             info!("Shutting down PiliApp cleanly");
@@ -1487,13 +1615,48 @@ impl eframe::App for PiliApp {
             return;
         }
 
-        // Keep root pet window snug to the sprite + optional toast/quick-bar.
+        // Sync live OS outer position when user drags natively via Windows DWM / desktop compositor
+        if let Some(outer) = ctx.input(|i| i.viewport().outer_rect) {
+            if self.pet.is_native_drag_active() {
+                self.pet.sync_external_position(outer.min.x, outer.min.y);
+                self.last_pet_window_pos = Some((outer.min.x, outer.min.y));
+                if !ctx.input(|i| i.pointer.primary_down()) {
+                    if let Some(settled) = self.pet.finish_native_drag(self.screen_bounds) {
+                        self.handle_pet_actions(vec![settled], ctx);
+                    }
+                }
+            } else {
+                let moved_externally = self
+                    .last_pet_window_pos
+                    .map(|(lx, ly)| (lx - outer.min.x).abs() >= 2.0 || (ly - outer.min.y).abs() >= 2.0)
+                    .unwrap_or(false);
+                if moved_externally {
+                    self.pet.sync_external_position(outer.min.x, outer.min.y);
+                    self.last_pet_window_pos = Some((outer.min.x, outer.min.y));
+                }
+            }
+        }
+
+        // Keep root pet window snug to the avatar + optional toast/quick-bar, compensating X
+        // by half the width delta so the floating portrait NEVER jumps sideways when clicked!
         let desired_size = self.pet.window_size();
-        let size_changed = self
-            .last_pet_window_size
+        let prev_size = self.last_pet_window_size;
+        let size_changed = prev_size
             .map(|(w, h)| (w - desired_size.x).abs() >= 1.0 || (h - desired_size.y).abs() >= 1.0)
             .unwrap_or(true);
         if size_changed {
+            if let Some((prev_w, _)) = prev_size {
+                let dw = desired_size.x - prev_w;
+                if dw.abs() >= 1.0 {
+                    self.pet.pos_x -= dw * 0.5;
+                    self.pet.clamp_to_bounds(self.screen_bounds);
+                    self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
+                        self.pet.pos_x,
+                        self.pet.pos_y,
+                    )));
+                }
+            }
             self.last_pet_window_size = Some((desired_size.x, desired_size.y));
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(desired_size));
         }
@@ -1501,7 +1664,7 @@ impl eframe::App for PiliApp {
         // Render root Pet viewport
         let mut pet_actions = Vec::new();
         CentralPanel::default()
-            .frame(Frame::NONE)
+            .frame(Frame::NONE.fill(Color32::TRANSPARENT))
             .show(ctx, |ui| {
                 pet_actions = self.pet.render(ctx, ui, self.screen_bounds);
             });

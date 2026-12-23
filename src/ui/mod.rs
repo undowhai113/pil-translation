@@ -13,6 +13,8 @@ pub use dialogs::{
 };
 pub use live_box::{LiveBoxAction, LiveBoxState};
 pub use pet_widget::{PetAction, PetController};
-pub use result_bubble::{BubbleAction, BubbleMode, InPlaceOverlayState, ResultBubbleState};
+pub use result_bubble::{
+    compute_docked_bubble_pos, BubbleAction, BubbleMode, InPlaceOverlayState, ResultBubbleState,
+};
 pub use snip_overlay::{SnipEvent, SnipOverlayState};
 pub use theme::{apply_theme, configure_fonts, ThemePalette};

@@ -42,34 +42,34 @@ pub struct ThemePalette {
 }
 
 impl ThemePalette {
-    /// Polished Catppuccin Mocha / Slate-Glass Dark palette.
+    /// Polished Midnight-Sapphire Glass Dark palette harmonizing with WLOP starry artworks.
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
-            bg_base: Color32::from_rgb(24, 24, 37),          // #181825 Mantle
-            bg_surface: Color32::from_rgb(30, 30, 46),       // #1E1E2E Base
-            bg_elevated: Color32::from_rgb(42, 43, 62),      // #2A2B3E Surface0+
-            bg_subtle: Color32::from_rgb(49, 50, 68),        // #313244 Surface0
-            border: Color32::from_rgb(69, 71, 90),           // #45475A Surface1
-            border_accent: Color32::from_rgb(180, 150, 245), // Soft violet border
-            text_primary: Color32::from_rgb(226, 232, 248),  // Crisp light text
-            text_secondary: Color32::from_rgb(186, 194, 222),
-            text_muted: Color32::from_rgb(147, 153, 178),
-            accent_violet: Color32::from_rgb(168, 130, 255),
-            accent_violet_soft: Color32::from_rgba_premultiplied(74, 54, 118, 220),
-            accent_teal: Color32::from_rgb(116, 224, 206),
-            accent_teal_soft: Color32::from_rgba_premultiplied(36, 86, 86, 220),
-            azure_blue: Color32::from_rgb(56, 189, 248),     // Sky Azure F0
-            azure_bg_soft: Color32::from_rgb(22, 48, 74),    // Deep Azure glass card
-            azure_fg: Color32::from_rgb(186, 230, 253),      // Crisp sky ink
+            bg_base: Color32::from_rgb(16, 20, 34),          // #101422 Midnight Canvas
+            bg_surface: Color32::from_rgb(22, 27, 45),       // #161B2D Sapphire Glass
+            bg_elevated: Color32::from_rgb(31, 38, 62),      // #1F263E Elevated Slate
+            bg_subtle: Color32::from_rgb(40, 48, 76),        // #28304C Hover Slate
+            border: Color32::from_rgb(62, 74, 112),          // #3E4A70 Luminous Slate Rim
+            border_accent: Color32::from_rgb(144, 178, 255), // Starlight Sapphire Border
+            text_primary: Color32::from_rgb(236, 241, 255),  // Crisp Starlight Ink
+            text_secondary: Color32::from_rgb(190, 202, 232),
+            text_muted: Color32::from_rgb(138, 152, 188),
+            accent_violet: Color32::from_rgb(154, 134, 255),
+            accent_violet_soft: Color32::from_rgba_premultiplied(64, 52, 122, 224),
+            accent_teal: Color32::from_rgb(104, 226, 212),
+            accent_teal_soft: Color32::from_rgba_premultiplied(28, 78, 86, 224),
+            azure_blue: Color32::from_rgb(86, 194, 255),     // Luminous Sky Azure F0
+            azure_bg_soft: Color32::from_rgb(18, 42, 72),    // Deep Azure Glass Card
+            azure_fg: Color32::from_rgb(196, 234, 255),      // Crisp Sky Ink
             success: Color32::from_rgb(134, 239, 172),
-            success_soft: Color32::from_rgb(24, 68, 52),
+            success_soft: Color32::from_rgb(20, 62, 50),
             warning: Color32::from_rgb(252, 211, 77),
-            warning_soft: Color32::from_rgb(76, 58, 22),
-            danger: Color32::from_rgb(248, 113, 133),
-            danger_soft: Color32::from_rgb(78, 30, 44),
-            gold: Color32::from_rgb(250, 204, 21),
-            subtitle_bg: Color32::from_rgb(15, 17, 28),
+            warning_soft: Color32::from_rgb(72, 54, 20),
+            danger: Color32::from_rgb(251, 113, 133),
+            danger_soft: Color32::from_rgb(76, 28, 44),
+            gold: Color32::from_rgb(250, 208, 92),
+            subtitle_bg: Color32::from_rgb(12, 16, 28),
         }
     }
 

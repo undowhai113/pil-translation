@@ -173,6 +173,9 @@ fn theme_fonts_and_azure_badge_palettes() {
 #[test]
 fn pet_controller_physics_states_ghost_break_and_render() {
     let cfg = AppConfig {
+        pet_skin: "mochi_cat".to_string(),
+        pet_wander: true,
+        pet_gravity: true,
         enable_break_reminder: true,
         break_reminder_minutes: 1, // 60s for test
         ..AppConfig::default()
@@ -628,4 +631,123 @@ fn test_pet_hidpi_clamping_and_reset_to_visible_spot() {
     assert_eq!(pet.state, PetState::Idle);
     assert!(pet.pos_x >= 16.0 && pet.pos_x + win.x <= 1280.0);
     assert!(pet.pos_y >= 0.0 && pet.pos_y + win.y <= 676.0);
+}
+
+#[test]
+fn wlop_avatar_pack_medallions_cycling_and_tray_icon() {
+    let wlop_skins = SpriteManager::list_wlop_skins();
+    assert_eq!(wlop_skins.len(), 8);
+    assert_eq!(wlop_skins[0], "wlop_1");
+    assert_eq!(wlop_skins[7], "wlop_8");
+
+    for skin in &wlop_skins {
+        assert!(SpriteManager::is_wlop_skin(skin));
+        assert!(SpriteManager::wlop_skin_label(skin).is_some());
+
+        let mgr = SpriteManager::new(skin, "", 96);
+        assert!(mgr.is_avatar_medallion());
+        let right = mgr.get_frame_rgba(PetState::Idle, 0, false);
+        let left = mgr.get_frame_rgba(PetState::Idle, 0, true);
+        assert_eq!(right.size, [96, 96]);
+        // Portraits stay unmirrored so faces never flip awkwardly
+        assert_eq!(right.pixels, left.pixels);
+        // Circular mask guarantees transparent corners and rich visible center pixels
+        assert_eq!(right.pixels[0].a(), 0);
+        assert!(right.pixels[48 * 96 + 48].a() > 240);
+
+        let mini = mgr.get_mini_avatar_image(36);
+        assert_eq!(mini.size, [36, 36]);
+    }
+
+    // Cycling wraps cleanly from wlop_8 back to wlop_1
+    let (next_id, _, idx) = SpriteManager::next_wlop_skin("wlop_1");
+    assert_eq!((next_id, idx), ("wlop_2", 2));
+    let (wrapped_id, _, wrapped_idx) = SpriteManager::next_wlop_skin("wlop_8");
+    assert_eq!((wrapped_id, wrapped_idx), ("wlop_1", 1));
+
+    // Tray icon for active WLOP skin renders a crisp circular 32x32 medallion
+    let mgr = SpriteManager::new("wlop_1", "", 96);
+    let (rgba, w, h) = mgr.get_tray_icon_rgba();
+    assert_eq!((w, h), (32, 32));
+    assert_eq!(rgba.len(), 32 * 32 * 4);
+    assert_eq!(rgba[3], 0, "top-left corner of circular tray icon should be transparent");
+    assert!(rgba[(16 * 32 + 16) * 4 + 3] > 240);
+}
+
+#[test]
+fn free_floating_companion_stays_where_placed_and_docked_popover_sits_below_text() {
+    let cfg = AppConfig::default();
+    assert!(!cfg.pet_gravity);
+    assert!(!cfg.pet_wander);
+    assert_eq!(cfg.pet_skin, "wlop_1");
+
+    let screen = ScreenRect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1036,
+    };
+
+    // 1. Free-floating drag stays right at top-left without dropping to bottom taskbar
+    let mut pet = PetController::new(&cfg);
+    pet.tick(0.016, screen);
+    pet.start_drag();
+    pet.sync_external_position(220.0, 140.0);
+    pet.end_drag(screen);
+    assert_eq!(pet.state, PetState::Idle);
+    for _ in 0..60 {
+        pet.tick(0.016, screen);
+    }
+    assert!((pet.pos_x - 220.0).abs() < 0.5);
+    assert!((pet.pos_y - 140.0).abs() < 0.5);
+
+    // 2. Flash-free live-desktop snip overlay maps logical selection cleanly
+    let mut snip = SnipOverlayState::new();
+    snip.begin_live(screen);
+    assert!(snip.is_active());
+    assert!(snip.is_live_mode());
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1036.0));
+    let sel = Rect::from_min_size(Pos2::new(300.0, 200.0), Vec2::new(420.0, 48.0));
+    let mapped = snip
+        .map_selection_to_desktop(sel, viewport)
+        .expect("mapped desktop selection");
+    assert_eq!(
+        mapped,
+        ScreenRect {
+            x: 300,
+            y: 200,
+            width: 420,
+            height: 48,
+        }
+    );
+
+    // 3. Docked ResultBubble sits directly UNDERNEATH the snipped text (y = 200 + 48 + 8 = 256)
+    let bubble_size = Vec2::new(460.0, 170.0);
+    let below_pos = pili_translator::ui::compute_docked_bubble_pos(
+        Some(mapped),
+        Pos2::new(220.0, 140.0),
+        bubble_size,
+        screen,
+    );
+    assert!((below_pos.x - 300.0).abs() < 0.5);
+    assert!((below_pos.y - 256.0).abs() < 0.5);
+
+    // 4. When snipped at the very bottom edge, popover flips cleanly directly ABOVE the text
+    let bottom_snip = ScreenRect {
+        x: 300,
+        y: 960,
+        width: 420,
+        height: 50,
+    };
+    let flipped_pos = pili_translator::ui::compute_docked_bubble_pos(
+        Some(bottom_snip),
+        Pos2::new(220.0, 140.0),
+        bubble_size,
+        screen,
+    );
+    assert!(
+        flipped_pos.y + bubble_size.y <= bottom_snip.y as f32,
+        "expected bubble to flip cleanly above bottom-edge text, got y={}",
+        flipped_pos.y
+    );
 }

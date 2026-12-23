@@ -104,10 +104,12 @@ fn test_app_config_defaults_and_serde_roundtrip() {
     assert_eq!(cfg.ocr_engine, "auto");
     assert_eq!(cfg.ocr_langs, vec!["en", "vi"]);
     assert!(!cfg.show_inplace_overlay);
-    assert_eq!(cfg.pet_skin, "mochi_cat");
+    assert_eq!(cfg.pet_skin, "wlop_1");
     assert_eq!(cfg.pet_size, 96);
-    assert!(cfg.pet_wander);
-    assert!(cfg.pet_gravity);
+    assert!(!cfg.pet_wander);
+    assert!(!cfg.pet_gravity);
+    assert!(cfg.pet_pos_x.is_none());
+    assert!(cfg.pet_pos_y.is_none());
     assert!(!cfg.ghost_mode);
     assert!((cfg.ghost_opacity - 0.35).abs() < f32::EPSILON);
     assert_eq!(cfg.break_reminder_minutes, 45);
@@ -132,7 +134,7 @@ fn test_app_config_defaults_and_serde_roundtrip() {
     let partial: AppConfig =
         serde_json::from_str(r#"{"theme":"light","unknown_future_field":123}"#).unwrap();
     assert_eq!(partial.theme, "light");
-    assert_eq!(partial.pet_skin, "mochi_cat");
+    assert_eq!(partial.pet_skin, "wlop_1");
     assert_eq!(partial.hotkey_snip, "Alt+Q");
 }
 
@@ -238,6 +240,42 @@ fn test_config_manager_save_load_and_resilience() {
     assert_eq!(recovered.pet_skin, "pixel_slime");
     assert_eq!(recovered.pet_size, 96); // fell back to default
     assert!(recovered.ghost_mode); // coerced "true" -> true
+}
+
+#[test]
+fn test_legacy_v1_config_migrates_to_wlop_and_free_float() {
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("legacy_v1.json");
+    let mgr = ConfigManager::new(Some(cfg_path.clone()));
+
+    // Simulate a config.json saved by an earlier Pili build (no config_version field)
+    fs::write(
+        &cfg_path,
+        r#"{
+            "pet_skin": "mochi_cat",
+            "pet_wander": true,
+            "pet_gravity": true,
+            "azure_translator_key": "keep-my-azure-key",
+            "theme": "dark"
+        }"#,
+    )
+    .unwrap();
+
+    let migrated = mgr.load();
+    assert_eq!(migrated.config_version, 2);
+    assert_eq!(migrated.pet_skin, "wlop_1");
+    assert!(!migrated.pet_wander);
+    assert!(!migrated.pet_gravity);
+    assert_eq!(migrated.azure_translator_key, "keep-my-azure-key");
+
+    // Once at v2, explicitly choosing mochi_cat + gravity is preserved on reload
+    let mut custom_v2 = migrated;
+    custom_v2.pet_skin = "mochi_cat".to_string();
+    custom_v2.pet_gravity = true;
+    mgr.save(&custom_v2).unwrap();
+    let reloaded = mgr.load();
+    assert_eq!(reloaded.pet_skin, "mochi_cat");
+    assert!(reloaded.pet_gravity);
 }
 
 #[test]

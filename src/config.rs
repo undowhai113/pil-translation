@@ -9,7 +9,9 @@ use serde_json::Value;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::models::{AppConfig, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION};
+use crate::models::{
+    AppConfig, CURRENT_CONFIG_VERSION, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION,
+};
 
 /// Directory under user home for Pili runtime files.
 pub const DEFAULT_CONFIG_DIR_NAME: &str = ".pil_translation";
@@ -108,14 +110,18 @@ impl ConfigManager {
     /// Loads [`AppConfig`] from disk with forward/backward compatibility.
     ///
     /// Missing files, invalid JSON, or malformed individual fields safely fall back
-    /// to [`AppConfig::default()`] values without panicking.
+    /// to [`AppConfig::default()`] values without panicking. Legacy v1 configs are
+    /// upgraded smoothly once to the v2 WLOP avatar & free-floating desktop defaults.
     pub fn load(&self) -> AppConfig {
         let raw_text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(_) => return AppConfig::default(),
         };
 
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&raw_text) {
+        if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw_text) {
+            if migrate_legacy_config(&mut cfg) {
+                let _ = self.save(&cfg);
+            }
             return cfg;
         }
 
@@ -261,4 +267,17 @@ fn coerce_json_value(default_val: &Value, raw_val: &Value) -> Option<Value> {
         },
         _ => None,
     }
+}
+
+fn migrate_legacy_config(cfg: &mut AppConfig) -> bool {
+    if cfg.config_version >= CURRENT_CONFIG_VERSION {
+        return false;
+    }
+    if cfg.pet_skin == "mochi_cat" && cfg.custom_skin_dir.trim().is_empty() {
+        cfg.pet_skin = "wlop_1".to_string();
+    }
+    cfg.pet_wander = false;
+    cfg.pet_gravity = false;
+    cfg.config_version = CURRENT_CONFIG_VERSION;
+    true
 }

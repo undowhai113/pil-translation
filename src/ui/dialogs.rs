@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use egui::{
     Align, Color32, ComboBox, Context, CornerRadius, Frame, Grid, Image, Key, Label, Layout,
-    Margin, Modifiers, RichText, ScrollArea, Slider, Stroke, TextEdit, TextureHandle,
+    Margin, Modifiers, Rect, RichText, ScrollArea, Slider, Stroke, TextEdit, TextureHandle,
     TextureOptions, Ui, Vec2,
 };
 
-use crate::assets::SpriteManager;
+use crate::assets::{SpriteManager, WLOP_AVATARS};
 use crate::models::{
     AppConfig, HistoryItem, PetState, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION,
 };
@@ -98,12 +98,13 @@ pub struct SettingsDialogState {
     preview_frame_idx: usize,
     preview_textures: Vec<Option<TextureHandle>>,
     preview_texture_state: PetState,
+    wlop_gallery_textures: Vec<(String, String, TextureHandle)>,
 }
 
 impl SettingsDialogState {
     /// Creates a new [`SettingsDialogState`] seeded from `config`.
     pub fn new(config: &AppConfig) -> Self {
-        let preview_sprites = SpriteManager::new(&config.pet_skin, &config.custom_skin_dir, 112);
+        let preview_sprites = SpriteManager::new(&config.pet_skin, &config.custom_skin_dir, 124);
         let key = (config.pet_skin.clone(), config.custom_skin_dir.clone());
         Self {
             open: false,
@@ -118,6 +119,7 @@ impl SettingsDialogState {
             preview_frame_idx: 0,
             preview_textures: Vec::new(),
             preview_texture_state: PetState::Idle,
+            wlop_gallery_textures: Vec::new(),
         }
     }
 
@@ -686,6 +688,7 @@ impl SettingsDialogState {
 
     fn render_pet_tab(&mut self, ctx: &Context, ui: &mut Ui, palette: &ThemePalette) {
         self.sync_preview_sprites();
+        self.ensure_wlop_gallery_textures(ctx);
 
         // Advance live sprite animation cleanly at ~4.5 fps
         let dt = ctx.input(|i| {
@@ -705,17 +708,89 @@ impl SettingsDialogState {
         ctx.request_repaint_after(Duration::from_millis(80));
 
         ui.columns(2, |cols| {
-            // Left column: Skin & behavior controls
+            // Left column: WLOP Avatar Gallery + Chibi Skins + Behavior controls
             cols[0].vertical(|ui| {
+                // 1. Gorgeous 4x2 WLOP Starry Avatar Gallery
+                subcard_frame(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("✨ Bộ sưu tập Avatar WLOP")
+                                .size(14.5)
+                                .strong()
+                                .color(palette.text_primary),
+                        );
+                        pill_badge(
+                            ui,
+                            "8 mẫu",
+                            palette.accent_violet_soft,
+                            palette.accent_violet,
+                        );
+                    });
+                    ui.add_space(6.0);
+
+                    let gallery = self.wlop_gallery_textures.clone();
+                    let mut chosen_skin: Option<String> = None;
+
+                    for row in gallery.chunks(4) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            for (id, label, tex) in row {
+                                let selected = self.draft.pet_skin == *id;
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(Vec2::splat(58.0), egui::Sense::click());
+                                let center = rect.center();
+                                let img_rect = Rect::from_center_size(center, Vec2::splat(50.0));
+
+                                if selected {
+                                    ui.painter().circle_filled(
+                                        center,
+                                        28.5,
+                                        Color32::from_rgba_unmultiplied(120, 176, 255, 48),
+                                    );
+                                    ui.painter().circle_stroke(
+                                        center,
+                                        26.5,
+                                        Stroke::new(2.2_f32, palette.gold),
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().circle_stroke(
+                                        center,
+                                        26.5,
+                                        Stroke::new(1.6_f32, palette.border_accent),
+                                    );
+                                }
+
+                                Image::new(tex).paint_at(ui, img_rect);
+                                if resp
+                                    .on_hover_text(format!("{label} (Nhấn để chọn)"))
+                                    .clicked()
+                                {
+                                    chosen_skin = Some(id.clone());
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                    }
+
+                    if let Some(new_id) = chosen_skin {
+                        self.draft.pet_skin = new_id;
+                        self.sync_preview_sprites();
+                    }
+                });
+
+                ui.add_space(8.0);
+
+                // 2. Classic Chibi skins & custom Shimeji + size
                 subcard_frame(palette).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("Chọn nhân vật (Skin)")
-                            .size(14.5)
+                        RichText::new("Nhân vật Chibi & Tùy chỉnh")
+                            .size(13.8)
                             .strong()
                             .color(palette.text_primary),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(5.0);
 
                     let skins = [
                         ("mochi_cat", "🐱 Mochi Cat"),
@@ -730,6 +805,7 @@ impl SettingsDialogState {
                                 .add(
                                     egui::Button::new(
                                         RichText::new(label)
+                                            .size(12.2)
                                             .color(if selected {
                                                 palette.accent_violet
                                             } else {
@@ -759,10 +835,10 @@ impl SettingsDialogState {
                         }
                     });
 
-                    ui.add_space(8.0);
+                    ui.add_space(7.0);
                     ui.label(
                         RichText::new("Thư mục Shimeji tùy chỉnh (idle.gif / walk.png...):")
-                            .size(12.0)
+                            .size(11.8)
                             .color(palette.text_secondary),
                     );
                     if ui
@@ -776,26 +852,33 @@ impl SettingsDialogState {
                         self.sync_preview_sprites();
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(7.0);
                     ui.horizontal(|ui| {
-                        ui.label("Kích thước Pet:");
+                        ui.label("Kích thước Avatar:");
                         ui.add(Slider::new(&mut self.draft.pet_size, 64..=160).suffix(" px"));
                     });
                 });
 
                 ui.add_space(8.0);
 
+                // 3. Free-floating / behavior toggles
                 subcard_frame(palette).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(
-                        RichText::new("Hành vi & Nhắc nghỉ mắt")
-                            .size(14.0)
+                        RichText::new("Di chuyển & Hành vi")
+                            .size(13.8)
                             .strong()
                             .color(palette.text_primary),
                     );
                     ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Mẹo: Tắt Trọng lực để kéo thả Avatar tự do ở mọi góc màn hình.")
+                            .size(11.5)
+                            .color(palette.text_muted),
+                    );
+                    ui.add_space(3.0);
+                    ui.checkbox(&mut self.draft.pet_gravity, "Trọng lực & rơi về thanh taskbar");
                     ui.checkbox(&mut self.draft.pet_wander, "Tự đi dạo dọc thanh taskbar");
-                    ui.checkbox(&mut self.draft.pet_gravity, "Trọng lực & nảy khi thả chuột");
                     ui.checkbox(&mut self.draft.ghost_mode, "Bật chế độ Ghost / Tập trung");
                     ui.horizontal(|ui| {
                         ui.label("Độ mờ Ghost:");
@@ -820,7 +903,7 @@ impl SettingsDialogState {
                 });
             });
 
-            // Right column: Live Animated Sprite Preview Card!
+            // Right column: Live Animated Companion Preview Card!
             cols[1].vertical(|ui| {
                 subcard_frame(palette).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -831,21 +914,43 @@ impl SettingsDialogState {
                                 .strong()
                                 .color(palette.accent_violet),
                         );
-                        ui.add_space(6.0);
+                        if let Some(title) = SpriteManager::wlop_skin_label(&self.draft.pet_skin) {
+                            ui.label(
+                                RichText::new(format!("WLOP • {title}"))
+                                    .size(12.2)
+                                    .color(palette.gold),
+                            );
+                        }
+                        ui.add_space(8.0);
 
-                        // Checker-tinted preview backdrop so transparency & Zzz shine clearly
                         let preview_bg = if palette.is_dark {
-                            Color32::from_rgb(24, 26, 40)
+                            Color32::from_rgb(15, 20, 36)
                         } else {
                             Color32::from_rgb(232, 236, 248)
                         };
                         Frame::NONE
                             .fill(preview_bg)
                             .stroke(Stroke::new(1.2_f32, palette.border))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::same(14))
+                            .corner_radius(CornerRadius::same(16))
+                            .inner_margin(Margin::same(18))
                             .show(ui, |ui| {
                                 let tex = self.preview_texture_handle(ctx);
+                                let (rect, _) = ui.allocate_exact_size(
+                                    Vec2::splat(132.0),
+                                    egui::Sense::hover(),
+                                );
+                                if SpriteManager::is_wlop_skin(&self.draft.pet_skin) {
+                                    ui.painter().circle_filled(
+                                        rect.center(),
+                                        62.0,
+                                        Color32::from_rgba_unmultiplied(110, 174, 255, 42),
+                                    );
+                                    ui.painter().circle_stroke(
+                                        rect.center(),
+                                        56.8,
+                                        Stroke::new(1.8_f32, palette.gold),
+                                    );
+                                }
                                 let tint = if self.preview_state == PetState::Ghost {
                                     Color32::from_rgba_unmultiplied(
                                         255,
@@ -856,11 +961,9 @@ impl SettingsDialogState {
                                 } else {
                                     Color32::WHITE
                                 };
-                                ui.add(
-                                    Image::new(&tex)
-                                        .fit_to_exact_size(Vec2::splat(112.0))
-                                        .tint(tint),
-                                );
+                                let img_rect =
+                                    Rect::from_center_size(rect.center(), Vec2::splat(124.0));
+                                Image::new(&tex).tint(tint).paint_at(ui, img_rect);
                             });
 
                         ui.add_space(8.0);
@@ -895,6 +998,24 @@ impl SettingsDialogState {
         });
     }
 
+    fn ensure_wlop_gallery_textures(&mut self, ctx: &Context) {
+        if self.wlop_gallery_textures.len() == WLOP_AVATARS.len() {
+            return;
+        }
+        self.wlop_gallery_textures.clear();
+        for &(id, label, _) in WLOP_AVATARS {
+            if let Some(img) = SpriteManager::render_wlop_thumbnail(id, 96) {
+                let tex = ctx.load_texture(
+                    format!("pili_wlop_gallery_{id}"),
+                    img,
+                    TextureOptions::LINEAR,
+                );
+                self.wlop_gallery_textures
+                    .push((id.to_string(), label.to_string(), tex));
+            }
+        }
+    }
+
     fn sync_preview_sprites(&mut self) {
         let key = (
             self.draft.pet_skin.clone(),
@@ -902,7 +1023,7 @@ impl SettingsDialogState {
         );
         if self.preview_key != key {
             self.preview_sprites =
-                SpriteManager::new(&self.draft.pet_skin, &self.draft.custom_skin_dir, 112);
+                SpriteManager::new(&self.draft.pet_skin, &self.draft.custom_skin_dir, 124);
             self.preview_key = key;
             self.preview_frame_idx = 0;
             self.preview_textures.clear();

@@ -26,8 +26,7 @@ use pili_translator::app::{AppLaunchOptions, PiliApp};
 use pili_translator::assets::SpriteManager;
 use pili_translator::config::ConfigManager;
 use pili_translator::models::{
-    AppConfig, DictionaryEntry, DictionaryMeaning, HistoryItem, PetState, ScreenRect,
-    TranslationResult,
+    AppConfig, DictionaryEntry, DictionaryMeaning, PetState, ScreenRect, TranslationResult,
 };
 use pili_translator::ocr::OcrManager;
 use pili_translator::platform::{
@@ -37,8 +36,8 @@ use pili_translator::storage::HistoryStore;
 use pili_translator::translators::TranslationManager;
 use pili_translator::tts::TtsEngine;
 use pili_translator::ui::{
-    apply_theme, configure_fonts, HistoryDialogState, LiveBoxState, PetController,
-    ResultBubbleState, SettingsDialogState, SettingsTab, ThemePalette,
+    apply_theme, configure_fonts, LiveBoxState, PetController, ResultBubbleState,
+    SettingsDialogState, SettingsTab, ThemePalette,
 };
 
 #[derive(Debug, Default)]
@@ -111,13 +110,13 @@ fn parse_cli_args() -> Result<CliArgs, String> {
 fn print_help() {
     println!(
         "\
-Pili Translator (Pure Rust 60fps Desktop Pet Translator)
+Pili Translator (Pure Rust 60fps Desktop Companion Translator)
 
 USAGE:
     pili-translator [OPTIONS]
 
 OPTIONS:
-    --skin <name>             Override pet skin (mochi_cat | shiba_pup | pixel_slime)
+    --skin <name>             Override avatar/skin (wlop_1..wlop_8 | mochi_cat | shiba_pup | pixel_slime)
     --config <path>           Path to custom config.json
     --no-hotkeys              Disable global OS hotkey & double-copy registration
     --debug                   Enable verbose debug logging
@@ -185,9 +184,10 @@ fn run_smoke_test(args: &CliArgs) -> Result<(), String> {
     let tts = Arc::new(TtsEngine::new(config.clone()));
     let sprites = SpriteManager::new(&config.pet_skin, &config.custom_skin_dir, config.pet_size);
 
-    // Exercise all 3 built-in skins and tray RGBA generation
+    // Exercise all 8 WLOP portrait avatars + 3 procedural chibi skins + tray RGBA generation
+    let wlop_skins = SpriteManager::list_wlop_skins();
     let builtin_skins = SpriteManager::list_builtin_skins();
-    for skin_name in &builtin_skins {
+    for skin_name in wlop_skins.iter().chain(builtin_skins.iter()) {
         let sm = SpriteManager::new(skin_name, "", 96);
         for &state in PetState::all() {
             let _ = sm.get_frame_rgba(state, 0, false);
@@ -214,6 +214,7 @@ fn run_smoke_test(args: &CliArgs) -> Result<(), String> {
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
         "skin": config.pet_skin,
+        "wlop_avatars": wlop_skins,
         "builtin_skins": builtin_skins,
         "translation_engines": translator.available_engines(),
         "ocr_engines": ocr.available_engines(),
@@ -308,10 +309,12 @@ fn has_graphical_display() -> bool {
 
 #[derive(Debug, Clone, Copy)]
 enum PreviewSceneKind {
+    PetWlopDock,
+    DockedSnipPopover,
     ResultBubble,
-    LiveSubtitleBox,
+    SettingsPetGallery,
     SettingsAzure,
-    HistoryDialog,
+    LiveSubtitleBox,
 }
 
 struct PreviewSceneSpec {
@@ -323,28 +326,40 @@ struct PreviewSceneSpec {
 
 const PREVIEW_SCENES: &[PreviewSceneSpec] = &[
     PreviewSceneSpec {
-        kind: PreviewSceneKind::ResultBubble,
-        filename: "ui_result_bubble.png",
-        width: 588.0,
-        height: 560.0,
+        kind: PreviewSceneKind::PetWlopDock,
+        filename: "ui_pet_wlop_dock.png",
+        width: 390.0,
+        height: 240.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::LiveSubtitleBox,
-        filename: "ui_live_subtitle_box.png",
-        width: 620.0,
-        height: 360.0,
+        kind: PreviewSceneKind::DockedSnipPopover,
+        filename: "ui_docked_snip_popover.png",
+        width: 560.0,
+        height: 310.0,
+    },
+    PreviewSceneSpec {
+        kind: PreviewSceneKind::ResultBubble,
+        filename: "ui_result_bubble.png",
+        width: 540.0,
+        height: 460.0,
+    },
+    PreviewSceneSpec {
+        kind: PreviewSceneKind::SettingsPetGallery,
+        filename: "ui_settings_pet_gallery.png",
+        width: 740.0,
+        height: 680.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::SettingsAzure,
         filename: "ui_settings_azure.png",
         width: 740.0,
-        height: 690.0,
+        height: 680.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::HistoryDialog,
-        filename: "ui_history_dialog.png",
-        width: 740.0,
-        height: 540.0,
+        kind: PreviewSceneKind::LiveSubtitleBox,
+        filename: "ui_live_subtitle_box.png",
+        width: 620.0,
+        height: 340.0,
     },
 ];
 
@@ -355,11 +370,12 @@ struct PreviewRendererApp {
     screenshot_requested: bool,
     fonts_configured: bool,
     palette: ThemePalette,
+    pet_preview: PetController,
+    compact_bubble: ResultBubbleState,
     bubble: ResultBubbleState,
     live_box: LiveBoxState,
-    settings: SettingsDialogState,
-    history: HistoryDialogState,
-    history_items: Vec<HistoryItem>,
+    settings_pet: SettingsDialogState,
+    settings_azure: SettingsDialogState,
     saved_paths: Vec<String>,
 }
 
@@ -368,10 +384,60 @@ impl PreviewRendererApp {
         let cfg = AppConfig {
             azure_translator_key: "demo-azure-f0-key-2m-chars".to_string(),
             azure_translator_region: "southeastasia".to_string(),
+            pet_skin: "wlop_1".to_string(),
+            pet_size: 96,
             ..Default::default()
         };
 
-        // 1. Rich ResultBubble sample with Vietnamese diacritics + Dictionary IPA
+        // 1. WLOP Pet Medallion + Glass Quick-Action Dock preview
+        let mut pet_preview = PetController::new(&cfg);
+        pet_preview.quick_bar_open = true;
+        pet_preview.show_toast("✨ WLOP • Starlight Violin", 10.0);
+        // Advance dock spring so quick dock is fully visible
+        let fake_screen = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        for _ in 0..35 {
+            pet_preview.tick(0.016, fake_screen);
+        }
+        let mini_avatar = pet_preview.sprites().get_mini_avatar_image(44);
+
+        // 2. Compact docked-below translation popover preview (right below snipped English text!)
+        let compact_result = TranslationResult {
+            source_text: "Fluid desktop companion with instant flash-free screen translation."
+                .to_string(),
+            translated_text:
+                "Trợ lý màn hình mượt mà với tính năng dịch khoanh vùng tức thì không nháy sáng."
+                    .to_string(),
+            source_lang: "en".to_string(),
+            target_lang: "vi".to_string(),
+            engine: "azure_translator".to_string(),
+            transliteration: String::new(),
+            dictionary: None,
+            from_cache: false,
+            is_code: false,
+            duration_ms: 68.0,
+            alternatives: vec![],
+            error: None,
+        };
+        let mut compact_bubble = ResultBubbleState::new();
+        compact_bubble.set_avatar_image(mini_avatar.clone());
+        compact_bubble.show_result(
+            compact_result,
+            Some(2),
+            false,
+            Some(ScreenRect {
+                x: 24,
+                y: 20,
+                width: 480,
+                height: 54,
+            }),
+        );
+
+        // 3. Rich Dictionary ResultBubble sample with Vietnamese diacritics + IPA
         let dict_entry = DictionaryEntry {
             word: "serendipity".to_string(),
             phonetic: "/ˌsɛr.ənˈdɪp.ɪ.ti/".to_string(),
@@ -398,7 +464,7 @@ impl PreviewRendererApp {
         let sample_translation = TranslationResult {
             source_text: "serendipity".to_string(),
             translated_text:
-                "Sự tình cờ may mắn — khám phá bất ngờ tuyệt vời (đầy ắp tiếng Việt có dấu: ă â đ ê ô ơ ư ắ ệ ự)"
+                "Sự tình cờ may mắn — khám phá bất ngờ tuyệt vời (đầy đủ dấu tiếng Việt: ă â đ ê ô ơ ư)"
                     .to_string(),
             source_lang: "en".to_string(),
             target_lang: "vi".to_string(),
@@ -416,6 +482,7 @@ impl PreviewRendererApp {
         };
 
         let mut bubble = ResultBubbleState::new();
+        bubble.set_avatar_image(mini_avatar);
         bubble.show_result(
             sample_translation,
             Some(1),
@@ -428,7 +495,7 @@ impl PreviewRendererApp {
             }),
         );
 
-        // 2. LiveSubtitleBox sample
+        // 4. LiveSubtitleBox sample
         let mut live_box = LiveBoxState::new();
         live_box.show();
         live_box.set_subtitle(
@@ -437,64 +504,19 @@ impl PreviewRendererApp {
             "azure_translator",
         );
 
-        // 3. SettingsDialog open on Engines & Azure Free F0 tab with live success status
-        let mut settings = SettingsDialogState::new(&cfg);
-        settings.open_with(&cfg);
-        settings.active_tab = SettingsTab::EnginesAndOcr;
-        settings.set_azure_test_result(
+        // 5. SettingsDialog — Pet Tab showcasing 8-portrait WLOP Avatar Gallery
+        let mut settings_pet = SettingsDialogState::new(&cfg);
+        settings_pet.open_with(&cfg);
+        settings_pet.active_tab = SettingsTab::Pet;
+
+        // 6. SettingsDialog — Azure Free F0 tab
+        let mut settings_azure = SettingsDialogState::new(&cfg);
+        settings_azure.open_with(&cfg);
+        settings_azure.active_tab = SettingsTab::EnginesAndOcr;
+        settings_azure.set_azure_test_result(
             true,
             "Kết nối Microsoft Azure Translator Free F0 thành công (southeastasia)!",
         );
-
-        // 4. HistoryDialog populated with rich EN<->VI bilingual items
-        let mut history = HistoryDialogState::new();
-        history.open();
-        let history_items = vec![
-            HistoryItem {
-                id: Some(1),
-                source_text: "serendipity".to_string(),
-                translated_text: "sự tình cờ may mắn".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "vi".to_string(),
-                engine: "azure_translator".to_string(),
-                phonetic: "/ˌsɛr.ənˈdɪp.ɪ.ti/".to_string(),
-                favorite: true,
-                created_at: "2026-12-22T18:30:00Z".to_string(),
-            },
-            HistoryItem {
-                id: Some(2),
-                source_text: "Xin chào, hôm nay thời tiết rất đẹp!".to_string(),
-                translated_text: "Hello, the weather is very nice today!".to_string(),
-                source_lang: "vi".to_string(),
-                target_lang: "en".to_string(),
-                engine: "google_free".to_string(),
-                phonetic: String::new(),
-                favorite: true,
-                created_at: "2026-12-22T18:25:00Z".to_string(),
-            },
-            HistoryItem {
-                id: Some(3),
-                source_text: "ephemeral".to_string(),
-                translated_text: "phù du, ngắn ngủi, chóng tàn".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "vi".to_string(),
-                engine: "azure_translator".to_string(),
-                phonetic: "/ɪˈfɛm.ər.əl/".to_string(),
-                favorite: false,
-                created_at: "2026-12-22T18:10:00Z".to_string(),
-            },
-            HistoryItem {
-                id: Some(4),
-                source_text: "Zero-latency native OCR on Windows 11".to_string(),
-                translated_text: "Nhận diện chữ OCR gốc siêu tốc trên Windows 11".to_string(),
-                source_lang: "en".to_string(),
-                target_lang: "vi".to_string(),
-                engine: "google_free".to_string(),
-                phonetic: String::new(),
-                favorite: false,
-                created_at: "2026-12-22T18:02:00Z".to_string(),
-            },
-        ];
 
         Self {
             out_dir,
@@ -503,11 +525,12 @@ impl PreviewRendererApp {
             screenshot_requested: false,
             fonts_configured: false,
             palette: ThemePalette::for_theme("dark"),
+            pet_preview,
+            compact_bubble,
             bubble,
             live_box,
-            settings,
-            history,
-            history_items,
+            settings_pet,
+            settings_azure,
             saved_paths: Vec::new(),
         }
     }
@@ -545,7 +568,7 @@ impl PreviewRendererApp {
 
 impl eframe::App for PreviewRendererApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [14.0 / 255.0, 17.0 / 255.0, 26.0 / 255.0, 1.0]
+        [12.0 / 255.0, 16.0 / 255.0, 28.0 / 255.0, 1.0]
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -560,7 +583,6 @@ impl eframe::App for PreviewRendererApp {
             return;
         }
 
-        // Check if screenshot arrived from previous frame
         let captured_img: Option<Arc<egui::ColorImage>> = ctx.input(|i| {
             i.events.iter().find_map(|ev| match ev {
                 Event::Screenshot { image, .. } => Some(Arc::clone(image)),
@@ -588,7 +610,7 @@ impl eframe::App for PreviewRendererApp {
         }
 
         let scene = &PREVIEW_SCENES[self.scene_idx];
-        let backdrop = Color32::from_rgb(14, 17, 26);
+        let backdrop = Color32::from_rgb(12, 16, 28);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(backdrop).inner_margin(Margin::same(12)))
@@ -605,12 +627,73 @@ impl eframe::App for PreviewRendererApp {
                 child.set_clip_rect(target_rect);
 
                 match scene.kind {
+                    PreviewSceneKind::PetWlopDock => {
+                        let painter = child.painter();
+                        painter.rect_filled(
+                            target_rect,
+                            egui::CornerRadius::same(14),
+                            Color32::from_rgb(20, 26, 44),
+                        );
+                        let fake_screen = ScreenRect {
+                            x: 0,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                        };
+                        child.add_space(10.0);
+                        let _ = self.pet_preview.render(ctx, &mut child, fake_screen);
+                    }
+                    PreviewSceneKind::DockedSnipPopover => {
+                        // Simulated webpage text selected on top + compact popover docked directly underneath!
+                        let painter = child.painter();
+                        painter.rect_filled(
+                            target_rect,
+                            egui::CornerRadius::same(14),
+                            Color32::from_rgb(24, 30, 48),
+                        );
+                        let sel_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 20.0, target_rect.top() + 18.0),
+                            Vec2::new(500.0, 52.0),
+                        );
+                        painter.rect_filled(
+                            sel_rect,
+                            egui::CornerRadius::same(6),
+                            Color32::from_rgb(32, 40, 64),
+                        );
+                        painter.rect_stroke(
+                            sel_rect,
+                            egui::CornerRadius::same(6),
+                            egui::Stroke::new(1.3_f32, Color32::from_rgb(252, 218, 122)),
+                            egui::StrokeKind::Outside,
+                        );
+                        painter.text(
+                            Pos2::new(sel_rect.left() + 12.0, sel_rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Fluid desktop companion with instant flash-free screen translation.",
+                            egui::FontId::proportional(14.5),
+                            Color32::from_rgb(236, 242, 255),
+                        );
+                        let bubble_rect = Rect::from_min_size(
+                            Pos2::new(sel_rect.left(), sel_rect.bottom() + 10.0),
+                            Vec2::new(500.0, 210.0),
+                        );
+                        let mut b_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(bubble_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.compact_bubble.render(ctx, &mut b_ui, &self.palette);
+                    }
                     PreviewSceneKind::ResultBubble => {
                         let _ = self.bubble.render(ctx, &mut child, &self.palette);
                     }
+                    PreviewSceneKind::SettingsPetGallery => {
+                        let _ = self.settings_pet.render(ctx, &mut child, &self.palette);
+                    }
+                    PreviewSceneKind::SettingsAzure => {
+                        let _ = self.settings_azure.render(ctx, &mut child, &self.palette);
+                    }
                     PreviewSceneKind::LiveSubtitleBox => {
-                        // Subtle simulated video backdrop behind the hollow capture zone so
-                        // transparency & subtitle contrast are immediately clear in inspection.
                         let painter = child.painter();
                         painter.rect_filled(
                             target_rect,
@@ -626,25 +709,15 @@ impl eframe::App for PreviewRendererApp {
                         );
                         let _ = self.live_box.render(ctx, &mut child, &self.palette);
                     }
-                    PreviewSceneKind::SettingsAzure => {
-                        let _ = self.settings.render(ctx, &mut child, &self.palette);
-                    }
-                    PreviewSceneKind::HistoryDialog => {
-                        let _ = self.history.render(
-                            ctx,
-                            &mut child,
-                            &self.history_items,
-                            &self.palette,
-                        );
-                    }
                 }
             });
 
         self.frame_in_scene += 1;
-        if self.frame_in_scene >= 4 && !self.screenshot_requested {
+        // Let entrance animations settle (~14 frames) before capturing crisp final screenshot
+        if self.frame_in_scene >= 14 && !self.screenshot_requested {
             self.screenshot_requested = true;
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::default()));
-        } else if self.frame_in_scene > 60 {
+        } else if self.frame_in_scene > 80 {
             warn!(
                 "Timed out waiting for screenshot event on {}; advancing",
                 scene.filename
@@ -817,8 +890,12 @@ fn main() -> ExitCode {
     }
     let logical_bounds = ScreenCapture::primary_screen_logical_rect();
     let mut pre_pet = PetController::new(&pre_cfg);
-    pre_pet.show_toast("Meow! Pili sẵn sàng — Alt+Q khoanh dịch!", 5.0);
-    pre_pet.reset_to_visible_spot(logical_bounds);
+    pre_pet.show_toast("Pili sẵn sàng — Kéo thả tự do • Alt+Q khoanh dịch!", 4.5);
+    if pre_pet.has_initialized_pos() {
+        pre_pet.clamp_to_bounds(logical_bounds);
+    } else {
+        pre_pet.reset_to_visible_spot(logical_bounds);
+    }
     let initial_pos = Pos2::new(pre_pet.pos_x, pre_pet.pos_y);
     let initial_size = pre_pet.window_size();
     let (icon_rgba, icon_w, icon_h) = pre_pet.sprites().get_tray_icon_rgba();

@@ -19,8 +19,52 @@ use thiserror::Error;
 
 use crate::models::PetState;
 
-/// Built-in procedural skin names in display order.
+/// Built-in procedural chibi skin names in display order.
 pub const BUILTIN_SKINS: &[&str] = &["mochi_cat", "shiba_pup", "pixel_slime"];
+
+/// Embedded WLOP starry-sky portrait avatars: `(skin_id, display_name, jpeg_bytes)`.
+pub const WLOP_AVATARS: &[(&str, &str, &[u8])] = &[
+    (
+        "wlop_1",
+        "Starlight Violin",
+        include_bytes!("../../assets/avatars/wlop_1.jpg"),
+    ),
+    (
+        "wlop_2",
+        "Cyber Glance",
+        include_bytes!("../../assets/avatars/wlop_2.jpg"),
+    ),
+    (
+        "wlop_3",
+        "Neon Rider",
+        include_bytes!("../../assets/avatars/wlop_3.jpg"),
+    ),
+    (
+        "wlop_4",
+        "Skyline Solo",
+        include_bytes!("../../assets/avatars/wlop_4.jpg"),
+    ),
+    (
+        "wlop_5",
+        "Orbital Aria",
+        include_bytes!("../../assets/avatars/wlop_5.jpg"),
+    ),
+    (
+        "wlop_6",
+        "Starry Stage",
+        include_bytes!("../../assets/avatars/wlop_6.jpg"),
+    ),
+    (
+        "wlop_7",
+        "Midnight Bike",
+        include_bytes!("../../assets/avatars/wlop_7.jpg"),
+    ),
+    (
+        "wlop_8",
+        "Celestial Horizon",
+        include_bytes!("../../assets/avatars/wlop_8.jpg"),
+    ),
+];
 
 /// Errors returned by [`SpriteManager`] I/O helpers.
 #[derive(Debug, Error)]
@@ -31,7 +75,8 @@ pub enum SpriteError {
     Image(#[from] image::ImageError),
 }
 
-/// Manages animated pet sprites (procedural built-in skins and custom PNG/GIF folders).
+/// Manages animated pet sprites (embedded WLOP portrait avatars, procedural chibi skins,
+/// and custom PNG/GIF folders).
 #[derive(Clone)]
 pub struct SpriteManager {
     skin_name: String,
@@ -57,9 +102,48 @@ impl std::fmt::Debug for SpriteManager {
 }
 
 impl SpriteManager {
-    /// Lists the 3 built-in high-DPI procedural skins.
+    /// Lists the 3 built-in high-DPI procedural chibi skins.
     pub fn list_builtin_skins() -> Vec<String> {
         BUILTIN_SKINS.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    /// Lists all 8 embedded WLOP starry portrait avatar skin IDs (`wlop_1`..`wlop_8`).
+    pub fn list_wlop_skins() -> Vec<String> {
+        WLOP_AVATARS.iter().map(|(id, _, _)| (*id).to_string()).collect()
+    }
+
+    /// Returns `true` if `skin_name` refers to one of the embedded WLOP portrait avatars.
+    pub fn is_wlop_skin(skin_name: &str) -> bool {
+        let trimmed = skin_name.trim();
+        WLOP_AVATARS.iter().any(|(id, _, _)| *id == trimmed)
+    }
+
+    /// Returns the human-readable title for a WLOP avatar skin ID, if matched.
+    pub fn wlop_skin_label(skin_name: &str) -> Option<&'static str> {
+        let trimmed = skin_name.trim();
+        WLOP_AVATARS
+            .iter()
+            .find(|(id, _, _)| *id == trimmed)
+            .map(|(_, label, _)| *label)
+    }
+
+    /// Cycles cleanly to the next WLOP avatar skin (`wlop_1` -> `wlop_2` -> ... -> `wlop_8` -> `wlop_1`).
+    pub fn next_wlop_skin(current: &str) -> (&'static str, &'static str, usize) {
+        let trimmed = current.trim();
+        let next_idx = WLOP_AVATARS
+            .iter()
+            .position(|(id, _, _)| *id == trimmed)
+            .map(|idx| (idx + 1) % WLOP_AVATARS.len())
+            .unwrap_or(0);
+        let (id, label, _) = WLOP_AVATARS[next_idx];
+        (id, label, next_idx + 1)
+    }
+
+    /// Renders a crisp anti-aliased circular thumbnail `ColorImage` for a WLOP avatar ID.
+    pub fn render_wlop_thumbnail(skin_id: &str, size: u32) -> Option<ColorImage> {
+        let (_, _, bytes) = WLOP_AVATARS.iter().find(|(id, _, _)| *id == skin_id.trim())?;
+        let img = render_circular_wlop_avatar(bytes, size.clamp(20, 256), 0.48, PetState::Idle);
+        Some(rgba_to_color_image(&img))
     }
 
     /// Creates a new [`SpriteManager`] for the requested skin, optional custom skin directory,
@@ -69,19 +153,27 @@ impl SpriteManager {
         let normalized_skin = skin_name.trim().to_string();
         let normalized_dir = custom_dir.trim().to_string();
 
-        let raw_frames = if !BUILTIN_SKINS.contains(&normalized_skin.as_str())
-            && !normalized_dir.is_empty()
-        {
+        let is_wlop = Self::is_wlop_skin(&normalized_skin);
+        let raw_frames = if is_wlop {
+            generate_wlop_skin(&normalized_skin, clamped_size)
+        } else if !BUILTIN_SKINS.contains(&normalized_skin.as_str()) && !normalized_dir.is_empty() {
             load_custom_skin_frames(&normalized_skin, &normalized_dir, clamped_size)
-                .unwrap_or_else(|| generate_builtin_skin("mochi_cat", clamped_size))
+                .unwrap_or_else(|| generate_wlop_skin("wlop_1", clamped_size))
         } else if normalized_skin == "custom" && !normalized_dir.is_empty() {
             load_custom_skin_frames(&normalized_skin, &normalized_dir, clamped_size)
-                .unwrap_or_else(|| generate_builtin_skin("mochi_cat", clamped_size))
+                .unwrap_or_else(|| generate_wlop_skin("wlop_1", clamped_size))
         } else if BUILTIN_SKINS.contains(&normalized_skin.as_str()) {
             generate_builtin_skin(&normalized_skin, clamped_size)
         } else {
-            generate_builtin_skin("mochi_cat", clamped_size)
+            generate_wlop_skin("wlop_1", clamped_size)
         };
+
+        let effective_skin = if normalized_skin.is_empty() {
+            "wlop_1".to_string()
+        } else {
+            normalized_skin
+        };
+        let keep_unmirrored = Self::is_wlop_skin(&effective_skin);
 
         let mut frames_right = HashMap::with_capacity(PetState::all().len());
         let mut frames_left = HashMap::with_capacity(PetState::all().len());
@@ -97,21 +189,21 @@ impl SpriteManager {
                 .iter()
                 .map(|img| Arc::new(rgba_to_color_image(img)))
                 .collect();
-            let left_vec: Vec<Arc<ColorImage>> = state_raw
-                .iter()
-                .map(|img| Arc::new(rgba_to_color_image(&flip_horizontal(img))))
-                .collect();
+            let left_vec: Vec<Arc<ColorImage>> = if keep_unmirrored {
+                right_vec.clone()
+            } else {
+                state_raw
+                    .iter()
+                    .map(|img| Arc::new(rgba_to_color_image(&flip_horizontal(img))))
+                    .collect()
+            };
 
             frames_right.insert(state, right_vec);
             frames_left.insert(state, left_vec);
         }
 
         Self {
-            skin_name: if normalized_skin.is_empty() {
-                "mochi_cat".to_string()
-            } else {
-                normalized_skin
-            },
+            skin_name: effective_skin,
             custom_dir: normalized_dir,
             size: clamped_size,
             frames_right,
@@ -123,6 +215,11 @@ impl SpriteManager {
     /// Returns the active skin identifier.
     pub fn skin_name(&self) -> &str {
         &self.skin_name
+    }
+
+    /// Returns `true` when the active skin is a circular WLOP portrait avatar.
+    pub fn is_avatar_medallion(&self) -> bool {
+        Self::is_wlop_skin(&self.skin_name)
     }
 
     /// Returns the custom skin directory path (may be empty).
@@ -166,12 +263,36 @@ impl SpriteManager {
         Arc::clone(&frames[frame_idx % frames.len()])
     }
 
-    /// Generates a crisp 32x32 RGBA cute cat face icon suitable for `tray-icon`.
+    /// Generates a crisp 32x32 RGBA icon suitable for system tray & taskbar icon.
+    /// Uses the active circular WLOP portrait when a WLOP skin is active, otherwise the cat badge.
     pub fn get_tray_icon_rgba(&self) -> (Vec<u8>, u32, u32) {
         let tray_size = 32u32;
+        if let Some((_, _, bytes)) = WLOP_AVATARS
+            .iter()
+            .find(|(id, _, _)| *id == self.skin_name.as_str())
+        {
+            let img = render_circular_wlop_avatar(bytes, tray_size, 0.48, PetState::Idle);
+            return (img.into_raw(), tray_size, tray_size);
+        }
         let hi_res = render_tray_cat_icon(tray_size * 2);
         let down = downsample_rgba_clean(&hi_res, tray_size, tray_size);
         (down.into_raw(), tray_size, tray_size)
+    }
+
+    /// Returns a crisp compact circular/square mini avatar `ColorImage` (e.g. for ResultBubble header).
+    pub fn get_mini_avatar_image(&self, size: u32) -> ColorImage {
+        let target = size.clamp(16, 128);
+        if let Some(img) = Self::render_wlop_thumbnail(&self.skin_name, target) {
+            return img;
+        }
+        if let Some(frames) = self.raw_frames.get(&PetState::Idle) {
+            if let Some(first) = frames.first() {
+                let down = downsample_rgba_clean(first, target, target);
+                return rgba_to_color_image(&down);
+            }
+        }
+        let hi = render_tray_cat_icon(target * 2);
+        rgba_to_color_image(&downsample_rgba_clean(&hi, target, target))
     }
 
     /// Saves a high-DPI transparent sprite sheet PNG covering all 8 states across rows
@@ -1844,4 +1965,101 @@ fn render_tray_cat_icon(render_size: u32) -> RgbaImage {
     c.fill_ellipse(0.72, 0.62, 0.062, 0.035, Color::rgba(255, 134, 164, 195));
     c.fill_ellipse(0.50, 0.61, 0.030, 0.020, Color::rgb(255, 114, 148));
     c.into_image()
+}
+
+// ----------------------------------------------------------------------------
+// Embedded WLOP Starry Portrait Circular Medallion Renderer
+// ----------------------------------------------------------------------------
+
+fn generate_wlop_skin(skin_name: &str, size: u32) -> HashMap<PetState, Vec<RgbaImage>> {
+    let bytes = WLOP_AVATARS
+        .iter()
+        .find(|(id, _, _)| *id == skin_name)
+        .map(|(_, _, b)| *b)
+        .unwrap_or(WLOP_AVATARS[0].2);
+
+    // Leave subtle outer room (radius 0.455) inside the quad so animated 60fps halos sit flush.
+    let active_img = render_circular_wlop_avatar(bytes, size, 0.455, PetState::Idle);
+    let sleep_img = render_circular_wlop_avatar(bytes, size, 0.455, PetState::Sleeping);
+    let ghost_img = apply_alpha_scale(&active_img, 0.58);
+
+    let mut map = HashMap::with_capacity(PetState::all().len());
+    for &state in PetState::all() {
+        let base = match state {
+            PetState::Sleeping => &sleep_img,
+            PetState::Ghost => &ghost_img,
+            _ => &active_img,
+        };
+        // Two crisp frames keep frame_count >= 2 while live 60fps GPU halos animate smoothly.
+        map.insert(state, vec![base.clone(), base.clone()]);
+    }
+    map
+}
+
+fn render_circular_wlop_avatar(
+    jpeg_bytes: &[u8],
+    target_size: u32,
+    radius_frac: f32,
+    state: PetState,
+) -> RgbaImage {
+    let hi = (target_size * 2).max(128);
+    let mut img = match image::load_from_memory(jpeg_bytes) {
+        Ok(decoded) => decoded
+            .resize_exact(hi, hi, FilterType::Lanczos3)
+            .to_rgba8(),
+        Err(_) => RgbaImage::from_pixel(hi, hi, Rgba([32, 46, 82, 255])),
+    };
+
+    let center = hi as f32 * 0.5;
+    let radius = hi as f32 * radius_frac.clamp(0.30, 0.49);
+    let rim_width = (hi as f32 * 0.022).max(1.8);
+    let is_sleeping = state == PetState::Sleeping;
+
+    for y in 0..hi {
+        let dy = (y as f32 + 0.5) - center;
+        let norm_y = dy / radius;
+        for x in 0..hi {
+            let dx = (x as f32 + 0.5) - center;
+            let dist = (dx * dx + dy * dy).sqrt() - radius;
+            let cov = smooth_edge(-dist);
+            let px = img.get_pixel_mut(x, y);
+            if cov <= 0.001 {
+                *px = Rgba([0, 0, 0, 0]);
+                continue;
+            }
+
+            let mut r = px[0] as f32;
+            let mut g = px[1] as f32;
+            let mut b = px[2] as f32;
+
+            // Subtle serene midnight tint when sleeping
+            if is_sleeping {
+                r = r * 0.72 + 18.0 * 0.28;
+                g = g * 0.74 + 28.0 * 0.26;
+                b = b * 0.80 + 56.0 * 0.20;
+            }
+
+            // Soft glassy inner rim highlight so the circular portrait pops on dark & light desktops
+            let inner_edge = -dist;
+            if inner_edge < rim_width {
+                let rim_t = (1.0 - (inner_edge / rim_width).clamp(0.0, 1.0)).powf(1.3);
+                // Top-left picks up delicate starlight gold-silver; bottom-right cool sapphire
+                let warm = ((-norm_y - (dx / radius) * 0.4) * 0.5 + 0.5).clamp(0.0, 1.0);
+                let rim_r = 128.0 + 122.0 * warm;
+                let rim_g = 172.0 + 62.0 * warm;
+                let rim_b = 255.0 - 45.0 * warm;
+                let blend = rim_t * 0.52;
+                r = r * (1.0 - blend) + rim_r * blend;
+                g = g * (1.0 - blend) + rim_g * blend;
+                b = b * (1.0 - blend) + rim_b * blend;
+            }
+
+            px[0] = r.clamp(0.0, 255.0).round() as u8;
+            px[1] = g.clamp(0.0, 255.0).round() as u8;
+            px[2] = b.clamp(0.0, 255.0).round() as u8;
+            px[3] = (cov * 255.0).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+
+    downsample_rgba_clean(&img, target_size, target_size)
 }
