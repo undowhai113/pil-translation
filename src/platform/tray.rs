@@ -461,7 +461,9 @@ mod win32_tray {
             }
 
             let dst = std::slice::from_raw_parts_mut(bits_ptr.cast::<u8>(), rgba.len());
-            for (d, s) in dst.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+            let (dst_px, _) = dst.as_chunks_mut::<4>();
+            let (src_px, _) = rgba.as_chunks::<4>();
+            for (d, s) in dst_px.iter_mut().zip(src_px.iter()) {
                 d[0] = s[2]; // B
                 d[1] = s[1]; // G
                 d[2] = s[0]; // R

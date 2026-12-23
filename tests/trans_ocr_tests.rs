@@ -893,4 +893,6 @@ fn is_transient_network_error(err: &str) -> bool {
         || lower.contains("connect")
         || lower.contains("network")
         || lower.contains("error sending request")
+        || lower.contains("429")
+        || lower.contains("too many requests")
 }
