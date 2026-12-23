@@ -5,9 +5,12 @@ pub mod capture;
 pub mod hotkeys;
 pub mod tray;
 
-pub use capture::{enable_windows_dpi_awareness, CaptureError, MonitorSnapshot, ScreenCapture};
+pub use capture::{
+    enable_windows_dpi_awareness, sanitize_scale_factor, scale_rect_to_logical,
+    scale_rect_to_physical, CaptureError, MonitorSnapshot, ScreenCapture,
+};
 pub use hotkeys::{
     parse_hotkey_string, read_clipboard_image, read_clipboard_text, write_clipboard_text,
     ClipboardError, DoubleCopyDetector, GlobalHotkeyManager, HotkeyEvent,
 };
-pub use tray::{TrayAction, TrayController};
+pub use tray::{acquire_single_instance_guard, SingleInstanceGuard, TrayAction, TrayController};

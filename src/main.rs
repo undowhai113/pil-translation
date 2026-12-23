@@ -30,13 +30,15 @@ use pili_translator::models::{
     TranslationResult,
 };
 use pili_translator::ocr::OcrManager;
-use pili_translator::platform::capture::{enable_windows_dpi_awareness, ScreenCapture};
+use pili_translator::platform::{
+    acquire_single_instance_guard, enable_windows_dpi_awareness, ScreenCapture,
+};
 use pili_translator::storage::HistoryStore;
 use pili_translator::translators::TranslationManager;
 use pili_translator::tts::TtsEngine;
 use pili_translator::ui::{
-    apply_theme, configure_fonts, HistoryDialogState, LiveBoxState, ResultBubbleState,
-    SettingsDialogState, SettingsTab, ThemePalette,
+    apply_theme, configure_fonts, HistoryDialogState, LiveBoxState, PetController,
+    ResultBubbleState, SettingsDialogState, SettingsTab, ThemePalette,
 };
 
 #[derive(Debug, Default)]
@@ -125,10 +127,37 @@ OPTIONS:
     );
 }
 
-fn init_logging(debug: bool) {
+fn pili_log_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join(".pil_translation").join("pili.log"))
+}
+
+fn init_logging(debug: bool, gui_mode: bool) {
     let default_level = if debug { "debug" } else { "info" };
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(format!("pili_translator={default_level},warn")));
+
+    if cfg!(target_os = "windows") && gui_mode {
+        if let Some(log_path) = pili_log_path() {
+            if let Some(parent) = log_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Ok(file) = fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&log_path)
+            {
+                let _ = tracing_subscriber::fmt()
+                    .with_env_filter(filter)
+                    .with_ansi(false)
+                    .with_target(false)
+                    .with_writer(std::sync::Mutex::new(file))
+                    .try_init();
+                return;
+            }
+        }
+    }
+
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
@@ -659,6 +688,67 @@ fn render_egui_ui_previews(out_dir: &Path) -> Result<Vec<String>, String> {
     Ok(existing)
 }
 
+#[cfg(target_os = "windows")]
+fn show_windows_error_box(title: &str, message: &str) {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+
+    let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let msg_w: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: Valid null-terminated UTF-16 strings passed to `MessageBoxW`.
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(msg_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn show_windows_error_box(_title: &str, _message: &str) {}
+
+fn launch_desktop_pet(
+    launch_options: AppLaunchOptions,
+    initial_pos: Pos2,
+    initial_size: Vec2,
+    icon_rgba: Vec<u8>,
+    icon_w: u32,
+    icon_h: u32,
+    transparent: bool,
+) -> Result<(), eframe::Error> {
+    let native_options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Pili Translator")
+            .with_decorations(false)
+            .with_transparent(transparent)
+            .with_always_on_top()
+            .with_visible(true)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_position(initial_pos)
+            .with_inner_size(initial_size)
+            .with_icon(egui::IconData {
+                rgba: icon_rgba,
+                width: icon_w,
+                height: icon_h,
+            }),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Pili Translator",
+        native_options,
+        Box::new(move |cc| {
+            let mut app = PiliApp::new(launch_options).map_err(std::io::Error::other)?;
+            app.setup_egui_context(&cc.egui_ctx);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
 fn main() -> ExitCode {
     enable_windows_dpi_awareness();
 
@@ -675,7 +765,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    init_logging(args.debug);
+    let is_gui = !args.smoke_test && args.render_previews.is_none();
+    init_logging(args.debug, is_gui);
 
     if args.smoke_test {
         return match run_smoke_test(&args) {
@@ -697,57 +788,84 @@ fn main() -> ExitCode {
         };
     }
 
-    let app = match PiliApp::new(AppLaunchOptions {
+    // Prevent duplicate tray icons when the user double-clicks the executable twice;
+    // instead, bring the already-running Pili pet straight onto the visible screen.
+    let _single_instance = match acquire_single_instance_guard() {
+        Some(guard) => guard,
+        None => {
+            info!("Another Pili Translator instance is already running; signaled it to surface.");
+            return ExitCode::SUCCESS;
+        }
+    };
+
+    let launch_options = AppLaunchOptions {
         skin_override: args.skin,
         no_hotkeys: args.no_hotkeys,
         config_path: args.config,
         db_path: None,
         headless: false,
-    }) {
-        Ok(app) => app,
-        Err(err) => {
-            error!("Failed to initialize PiliApp: {err}");
-            eprintln!("Failed to initialize PiliApp: {err}");
-            return ExitCode::FAILURE;
+    };
+
+    // Precompute exact logical initial placement & tray icon before creating the OS window.
+    let cfg_mgr = ConfigManager::new(launch_options.config_path.clone());
+    let mut pre_cfg = cfg_mgr.load();
+    if let Some(skin) = &launch_options.skin_override {
+        let trimmed = skin.trim();
+        if !trimmed.is_empty() {
+            pre_cfg.pet_skin = trimmed.to_string();
         }
-    };
-
-    let (icon_rgba, icon_w, icon_h) = app.pet.sprites().get_tray_icon_rgba();
-    let initial_pos = app.initial_pet_position();
-    let initial_size = app.initial_pet_size();
-
-    let native_options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Pili Translator")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top()
-            .with_resizable(false)
-            .with_taskbar(false)
-            .with_position(initial_pos)
-            .with_inner_size(initial_size)
-            .with_icon(egui::IconData {
-                rgba: icon_rgba,
-                width: icon_w,
-                height: icon_h,
-            }),
-        ..Default::default()
-    };
-
-    let run_res = eframe::run_native(
-        "Pili Translator",
-        native_options,
-        Box::new(move |cc| {
-            let mut app = app;
-            app.setup_egui_context(&cc.egui_ctx);
-            Ok(Box::new(app))
-        }),
+    }
+    let logical_bounds = ScreenCapture::primary_screen_logical_rect();
+    let mut pre_pet = PetController::new(&pre_cfg);
+    pre_pet.show_toast("Meow! Pili sẵn sàng — Alt+Q khoanh dịch!", 5.0);
+    pre_pet.reset_to_visible_spot(logical_bounds);
+    let initial_pos = Pos2::new(pre_pet.pos_x, pre_pet.pos_y);
+    let initial_size = pre_pet.window_size();
+    let (icon_rgba, icon_w, icon_h) = pre_pet.sprites().get_tray_icon_rgba();
+    info!(
+        "Launching Pili Translator: logical_bounds={:?}, scale={:.2}, initial_pos=({:.1}, {:.1}), size=({:.1}, {:.1})",
+        logical_bounds,
+        ScreenCapture::primary_scale_factor(),
+        initial_pos.x,
+        initial_pos.y,
+        initial_size.x,
+        initial_size.y
     );
 
-    if let Err(err) = run_res {
-        error!("eframe exited with error: {err}");
-        eprintln!("eframe exited with error: {err}");
-        return ExitCode::FAILURE;
+    let first_attempt = launch_desktop_pet(
+        launch_options.clone(),
+        initial_pos,
+        initial_size,
+        icon_rgba.clone(),
+        icon_w,
+        icon_h,
+        true,
+    );
+
+    if let Err(err) = first_attempt {
+        warn!("Transparent OpenGL window init failed ({err}); retrying without transparency...");
+        if let Err(fallback_err) = launch_desktop_pet(
+            launch_options,
+            initial_pos,
+            initial_size,
+            icon_rgba,
+            icon_w,
+            icon_h,
+            false,
+        ) {
+            error!("eframe exited with error: {fallback_err}");
+            eprintln!("eframe exited with error: {fallback_err}");
+            let log_hint = pili_log_path()
+                .map(|p| format!("\n\nChi tiết log: {}", p.display()))
+                .unwrap_or_default();
+            show_windows_error_box(
+                "Pili Translator — Lỗi khởi động giao diện",
+                &format!(
+                    "Không thể khởi tạo cửa sổ đồ họa OpenGL cho Pili:\n{fallback_err}{log_hint}"
+                ),
+            );
+            return ExitCode::FAILURE;
+        }
     }
 
     ExitCode::SUCCESS

@@ -25,6 +25,8 @@ pub enum PetAction {
     HideToTray,
     Quit,
     MoveWindow(f32, f32),
+    /// Requests the platform native context menu (unclipped by the small pet viewport on Windows).
+    OpenNativeMenu,
 }
 
 /// Pure state-machine + smooth 60fps physics & `egui` renderer for Pili the Desktop Pet.
@@ -228,23 +230,61 @@ impl PetController {
     pub fn window_size(&self) -> Vec2 {
         let sprite = self.pet_size as f32;
         let width = (sprite + 44.0).max(if self.quick_bar_open {
-            244.0
+            286.0
         } else if self.toast_text.is_some() {
-            220.0
+            260.0
         } else {
             sprite + 28.0
         });
-        let toast_h = if self.toast_text.is_some() { 38.0 } else { 8.0 };
-        let bar_h = if self.quick_bar_open { 38.0 } else { 8.0 };
+        let toast_h = if self.toast_text.is_some() { 42.0 } else { 8.0 };
+        let bar_h = if self.quick_bar_open { 40.0 } else { 8.0 };
         Vec2::new(width, sprite + toast_h + bar_h)
     }
 
-    /// Computes the taskbar floor Y coordinate for `screen_bounds`.
+    /// Computes the taskbar floor Y coordinate for `screen_bounds` (in logical UI points).
     pub fn floor_y(&self, screen_bounds: ScreenRect) -> f32 {
         let win_h = self.window_size().y;
         let bottom = (screen_bounds.y + screen_bounds.height as i32) as f32;
-        let taskbar_margin = 48.0;
+        let taskbar_margin = 24.0;
         (bottom - win_h - taskbar_margin).max(screen_bounds.y as f32)
+    }
+
+    /// Clamps the pet's current coordinates safely inside `screen_bounds` so it can never
+    /// disappear off-screen on DPI or monitor resolution changes. Returns `true` if clamped.
+    pub fn clamp_to_bounds(&mut self, screen_bounds: ScreenRect) -> bool {
+        if screen_bounds.width == 0 || screen_bounds.height == 0 {
+            return false;
+        }
+        let win = self.window_size();
+        let min_x = screen_bounds.x as f32 + 8.0;
+        let max_x = ((screen_bounds.x + screen_bounds.width as i32) as f32 - win.x - 8.0).max(min_x);
+        let min_y = screen_bounds.y as f32 + 8.0;
+        let max_y = ((screen_bounds.y + screen_bounds.height as i32) as f32 - win.y - 8.0).max(min_y);
+
+        let clamped_x = self.pos_x.clamp(min_x, max_x);
+        let clamped_y = self.pos_y.clamp(min_y, max_y);
+        let changed = (clamped_x - self.pos_x).abs() >= 0.5 || (clamped_y - self.pos_y).abs() >= 0.5;
+        self.pos_x = clamped_x;
+        self.pos_y = clamped_y;
+        changed
+    }
+
+    /// Resets the pet to a guaranteed clearly visible spot near the bottom-right of
+    /// `screen_bounds` (above the taskbar) and wakes it from sleep.
+    pub fn reset_to_visible_spot(&mut self, screen_bounds: ScreenRect) {
+        let win = self.window_size();
+        let min_x = screen_bounds.x as f32 + 16.0;
+        let max_x =
+            ((screen_bounds.x + screen_bounds.width as i32) as f32 - win.x - 36.0).max(min_x);
+        self.pos_x = max_x;
+        self.pos_y = self.floor_y(screen_bounds);
+        self.initialized_pos = true;
+        self.vel_x = 0.0;
+        self.vel_y = 0.0;
+        self.inactivity_secs = 0.0;
+        if self.state == PetState::Sleeping {
+            self.set_idle();
+        }
     }
 
     /// Begins a user drag operation on the pet.
@@ -526,75 +566,87 @@ impl PetController {
                 self.quick_bar_open = !self.quick_bar_open;
             }
 
-            // Rich Vietnamese right-click context menu
-            response.context_menu(|ui| {
-                ui.set_min_width(215.0);
-                if ui.button("🔍 Khoanh vùng dịch (Alt+Q)").clicked() {
-                    actions.push(PetAction::Snip);
-                    ui.close_menu();
-                }
-                if ui.button("Dịch Clipboard (Alt+T)").clicked() {
-                    actions.push(PetAction::ClipboardTranslate);
-                    ui.close_menu();
-                }
-                if ui.button("💬 Khung phụ đề Live (Alt+L)").clicked() {
-                    actions.push(PetAction::ToggleLiveBox);
-                    ui.close_menu();
-                }
-                if ui.button("⌨ Nhập nhanh (Alt+I)").clicked() {
-                    actions.push(PetAction::QuickInput);
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("★ Lịch sử & Sổ từ").clicked() {
-                    actions.push(PetAction::OpenHistory);
-                    ui.close_menu();
-                }
-                if ui.button("⚙ Cài đặt & Azure F0").clicked() {
-                    actions.push(PetAction::OpenSettings);
-                    ui.close_menu();
-                }
-                ui.separator();
-
-                let mut ghost = self.ghost_mode;
-                if ui.checkbox(&mut ghost, "👻 Chế độ Ghost / Tập trung").changed() {
-                    self.set_ghost_mode(ghost);
-                    actions.push(PetAction::ToggleGhost(ghost));
-                    ui.close_menu();
-                }
-
-                ui.menu_button("✨ Đổi nhân vật (Skin)", |ui| {
-                    let choices = [
-                        ("mochi_cat", "🐱 Mochi Cat"),
-                        ("shiba_pup", "🐶 Shiba Pup"),
-                        ("pixel_slime", "✨ Pixel Slime"),
-                    ];
-                    for (id, label) in choices {
-                        let selected = self.sprites.skin_name() == id;
-                        if ui.selectable_label(selected, label).clicked() {
-                            actions.push(PetAction::SwitchSkin(id.to_string()));
-                            ui.close_menu();
-                        }
+            // Right-click menu: on Windows emit OpenNativeMenu so the OS popup floats cleanly
+            // outside the compact transparent pet window without clipping.
+            if cfg!(target_os = "windows") {
+                if response.secondary_clicked() {
+                    self.inactivity_secs = 0.0;
+                    if self.state == PetState::Sleeping {
+                        self.set_idle();
                     }
-                    if !self.sprites.custom_dir().is_empty() {
-                        let selected = self.sprites.skin_name() == "custom";
-                        if ui.selectable_label(selected, "🖼 Shimeji tùy chỉnh").clicked() {
-                            actions.push(PetAction::SwitchSkin("custom".to_string()));
-                            ui.close_menu();
+                    actions.push(PetAction::OpenNativeMenu);
+                }
+            } else {
+                // Rich Vietnamese right-click context menu (non-Windows)
+                response.context_menu(|ui| {
+                    ui.set_min_width(215.0);
+                    if ui.button("🔍 Khoanh vùng dịch (Alt+Q)").clicked() {
+                        actions.push(PetAction::Snip);
+                        ui.close_menu();
+                    }
+                    if ui.button("Dịch Clipboard (Alt+T)").clicked() {
+                        actions.push(PetAction::ClipboardTranslate);
+                        ui.close_menu();
+                    }
+                    if ui.button("💬 Khung phụ đề Live (Alt+L)").clicked() {
+                        actions.push(PetAction::ToggleLiveBox);
+                        ui.close_menu();
+                    }
+                    if ui.button("⌨ Nhập nhanh (Alt+I)").clicked() {
+                        actions.push(PetAction::QuickInput);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    if ui.button("★ Lịch sử & Sổ từ").clicked() {
+                        actions.push(PetAction::OpenHistory);
+                        ui.close_menu();
+                    }
+                    if ui.button("⚙ Cài đặt & Azure F0").clicked() {
+                        actions.push(PetAction::OpenSettings);
+                        ui.close_menu();
+                    }
+                    ui.separator();
+
+                    let mut ghost = self.ghost_mode;
+                    if ui.checkbox(&mut ghost, "👻 Chế độ Ghost / Tập trung").changed() {
+                        self.set_ghost_mode(ghost);
+                        actions.push(PetAction::ToggleGhost(ghost));
+                        ui.close_menu();
+                    }
+
+                    ui.menu_button("✨ Đổi nhân vật (Skin)", |ui| {
+                        let choices = [
+                            ("mochi_cat", "🐱 Mochi Cat"),
+                            ("shiba_pup", "🐶 Shiba Pup"),
+                            ("pixel_slime", "✨ Pixel Slime"),
+                        ];
+                        for (id, label) in choices {
+                            let selected = self.sprites.skin_name() == id;
+                            if ui.selectable_label(selected, label).clicked() {
+                                actions.push(PetAction::SwitchSkin(id.to_string()));
+                                ui.close_menu();
+                            }
                         }
+                        if !self.sprites.custom_dir().is_empty() {
+                            let selected = self.sprites.skin_name() == "custom";
+                            if ui.selectable_label(selected, "🖼 Shimeji tùy chỉnh").clicked() {
+                                actions.push(PetAction::SwitchSkin("custom".to_string()));
+                                ui.close_menu();
+                            }
+                        }
+                    });
+
+                    ui.separator();
+                    if ui.button("Ẩn xuống khay hệ thống").clicked() {
+                        actions.push(PetAction::HideToTray);
+                        ui.close_menu();
+                    }
+                    if ui.button("× Thoát Pili").clicked() {
+                        actions.push(PetAction::Quit);
+                        ui.close_menu();
                     }
                 });
-
-                ui.separator();
-                if ui.button("Ẩn xuống khay hệ thống").clicked() {
-                    actions.push(PetAction::HideToTray);
-                    ui.close_menu();
-                }
-                if ui.button("× Thoát Pili").clicked() {
-                    actions.push(PetAction::Quit);
-                    ui.close_menu();
-                }
-            });
+            }
 
             // 3. Single-click compact floating quick-action bar
             if self.quick_bar_open {
@@ -633,6 +685,10 @@ impl PetController {
                                 let next = !self.ghost_mode;
                                 self.set_ghost_mode(next);
                                 actions.push(PetAction::ToggleGhost(next));
+                            }
+                            if quick_bar_btn(ui, "⚙", "Cài đặt & Microsoft Azure F0", false) {
+                                self.quick_bar_open = false;
+                                actions.push(PetAction::OpenSettings);
                             }
                         });
                     });

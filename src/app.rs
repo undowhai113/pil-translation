@@ -16,8 +16,9 @@ use crate::config::{effective_azure_key, ConfigManager};
 use crate::models::{AppConfig, HistoryItem, OcrResult, ScreenRect, TranslationResult};
 use crate::ocr::{images_changed, OcrManager};
 use crate::platform::{
-    read_clipboard_image, read_clipboard_text, write_clipboard_text, GlobalHotkeyManager,
-    HotkeyEvent, ScreenCapture, TrayAction, TrayController,
+    read_clipboard_image, read_clipboard_text, scale_rect_to_logical, scale_rect_to_physical,
+    write_clipboard_text, GlobalHotkeyManager, HotkeyEvent, ScreenCapture, TrayAction,
+    TrayController,
 };
 use crate::storage::HistoryStore;
 use crate::translators::TranslationManager;
@@ -158,6 +159,7 @@ pub struct PiliApp {
     // Runtime visual & window bookkeeping
     palette: ThemePalette,
     fonts_configured: bool,
+    initial_viewport_positioned: bool,
     pet_visible: bool,
     screen_bounds: ScreenRect,
     last_pet_window_pos: Option<(f32, f32)>,
@@ -210,14 +212,15 @@ impl PiliApp {
             .map_err(|e| format!("Failed to create tokio runtime: {e}"))?;
 
         let (async_tx, async_rx) = mpsc::channel();
-        let screen_bounds = ScreenCapture::primary_screen_rect();
+        // Always use LOGICAL points for egui viewport bounds so HiDPI (125%/150%/200%) Windows
+        // never spawns the pet off-screen!
+        let screen_bounds = ScreenCapture::primary_screen_logical_rect();
 
         let mut pet = PetController::new(&config);
-        // Position the pet neatly near bottom-right of primary screen on launch.
-        let win_sz = pet.window_size();
-        pet.pos_x = (screen_bounds.x as f32 + screen_bounds.width as f32 - win_sz.x - 48.0)
-            .max(screen_bounds.x as f32 + 24.0);
-        pet.pos_y = pet.floor_y(screen_bounds);
+        if !options.headless {
+            pet.show_toast("Meow! Pili sẵn sàng — Alt+Q khoanh dịch!", 5.0);
+        }
+        pet.reset_to_visible_spot(screen_bounds);
 
         let tray_rgba = pet.sprites().get_tray_icon_rgba();
         let hotkeys = GlobalHotkeyManager::new(&config, options.no_hotkeys || options.headless);
@@ -257,6 +260,7 @@ impl PiliApp {
             quick_input,
             palette,
             fonts_configured: false,
+            initial_viewport_positioned: false,
             pet_visible: true,
             screen_bounds,
             last_pet_window_pos: None,
@@ -326,8 +330,9 @@ impl PiliApp {
             quick_input,
             palette,
             fonts_configured: false,
+            initial_viewport_positioned: true,
             pet_visible: true,
-            screen_bounds: ScreenCapture::primary_screen_rect(),
+            screen_bounds: ScreenCapture::primary_screen_logical_rect(),
             last_pet_window_pos: None,
             last_pet_window_size: None,
             history_cache,
@@ -445,8 +450,12 @@ impl PiliApp {
         self.bubble.dismiss_if_unpinned();
         self.inplace.hide();
         match ScreenCapture::capture_fullscreen() {
-            Ok((screenshot, rect)) => {
-                self.snip.begin(screenshot, rect);
+            Ok((screenshot, phys_rect)) => {
+                let scale = ctx
+                    .map(|c| c.pixels_per_point())
+                    .unwrap_or_else(ScreenCapture::primary_scale_factor);
+                let logical_rect = scale_rect_to_logical(phys_rect, scale);
+                self.snip.begin(screenshot, logical_rect);
                 if let Some(c) = ctx {
                     c.request_repaint();
                 }
@@ -853,16 +862,46 @@ impl PiliApp {
                 TrayAction::History => self.open_history(),
                 TrayAction::ToggleGhost => self.toggle_ghost_mode(!self.config.ghost_mode),
                 TrayAction::Settings => self.open_settings(),
+                TrayAction::BringPetToFront => {
+                    self.bring_pet_to_front(ctx);
+                }
                 TrayAction::TogglePetVisible => {
-                    self.pet_visible = !self.pet_visible;
-                    self.tray.set_pet_visible(self.pet_visible);
-                    ctx.send_viewport_cmd(ViewportCommand::Visible(self.pet_visible));
+                    if self.pet_visible {
+                        self.pet_visible = false;
+                        self.tray.set_pet_visible(false);
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                    } else {
+                        self.bring_pet_to_front(ctx);
+                    }
                 }
                 TrayAction::Quit => {
                     self.quit_requested = true;
                 }
             }
         }
+    }
+
+    /// Ensures the Pet window is visible, unminimized, safely inside the active logical
+    /// screen bounds, focused, and displaying its quick-action bar.
+    fn bring_pet_to_front(&mut self, ctx: &Context) {
+        self.pet_visible = true;
+        self.tray.set_pet_visible(true);
+        self.pet.reset_to_visible_spot(self.screen_bounds);
+        self.pet.quick_bar_open = true;
+        self.pet
+            .show_toast("Pili đây nè! Click nút hoặc chuột phải nhé!", 3.2);
+        let desired_size = self.pet.window_size();
+        self.last_pet_window_size = Some((desired_size.x, desired_size.y));
+        self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(desired_size));
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
+            self.pet.pos_x,
+            self.pet.pos_y,
+        )));
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+        ctx.request_repaint();
     }
 
     fn handle_pet_actions(&mut self, actions: Vec<PetAction>, ctx: &Context) {
@@ -874,6 +913,7 @@ impl PiliApp {
                 PetAction::QuickInput => self.quick_input.open_fresh(),
                 PetAction::OpenHistory => self.open_history(),
                 PetAction::OpenSettings => self.open_settings(),
+                PetAction::OpenNativeMenu => self.tray.show_context_menu_at_cursor(),
                 PetAction::ToggleGhost(enabled) => self.toggle_ghost_mode(enabled),
                 PetAction::SwitchSkin(skin) => {
                     self.config.pet_skin = skin.clone();
@@ -1020,12 +1060,13 @@ impl PiliApp {
             return;
         }
 
-        let rect = self
+        let logical_rect = self
             .live_box
             .capture_rect_for_window(self.live_box_window_pos, self.live_box_window_size);
-        if rect.width < 12 || rect.height < 12 {
+        if logical_rect.width < 12 || logical_rect.height < 12 {
             return;
         }
+        let rect = scale_rect_to_physical(logical_rect, ctx.pixels_per_point());
 
         self.live_box.mark_captured();
         self.live_box_in_flight = true;
@@ -1370,6 +1411,61 @@ impl PiliApp {
             }
         }
     }
+    /// Synchronizes `self.screen_bounds` with the live logical monitor dimensions reported by
+    /// `egui`/`winit` so DPI scaling changes or initial startup never leave the pet off-screen.
+    fn sync_logical_screen_bounds(&mut self, ctx: &Context) {
+        if let Some(mon_size) = ctx.input(|i| i.viewport().monitor_size) {
+            let mon_w = mon_size.x.round().max(320.0) as u32;
+            let mon_h = mon_size.y.round().max(240.0) as u32;
+            // Respect real Windows taskbar allowance (~44 logical px) when using full monitor height.
+            let usable_h = mon_h.saturating_sub(44).max(200);
+            let bounds_stale = self.screen_bounds.width > mon_w
+                || self.screen_bounds.height > mon_h
+                || (self.screen_bounds.width as i32 - mon_w as i32).abs() > 80
+                || (self.screen_bounds.height as i32 - usable_h as i32).abs() > 120;
+
+            if bounds_stale {
+                self.screen_bounds = ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: mon_w,
+                    height: usable_h,
+                };
+                if !self.initial_viewport_positioned {
+                    self.pet.reset_to_visible_spot(self.screen_bounds);
+                } else if self.pet.clamp_to_bounds(self.screen_bounds) {
+                    self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
+                        self.pet.pos_x,
+                        self.pet.pos_y,
+                    )));
+                }
+            }
+        }
+
+        if !self.initial_viewport_positioned {
+            self.initial_viewport_positioned = true;
+            self.pet.clamp_to_bounds(self.screen_bounds);
+            let desired_size = self.pet.window_size();
+            self.last_pet_window_size = Some((desired_size.x, desired_size.y));
+            self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
+            info!(
+                "Initial pet placement (logical): pos=({:.1}, {:.1}), size=({:.1}, {:.1}), bounds={:?}, ppp={:.2}",
+                self.pet.pos_x,
+                self.pet.pos_y,
+                desired_size.x,
+                desired_size.y,
+                self.screen_bounds,
+                ctx.pixels_per_point()
+            );
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(desired_size));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(
+                self.pet.pos_x,
+                self.pet.pos_y,
+            )));
+        }
+    }
 }
 
 impl eframe::App for PiliApp {
@@ -1380,6 +1476,7 @@ impl eframe::App for PiliApp {
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.setup_egui_context(ctx);
+        self.sync_logical_screen_bounds(ctx);
         self.drain_async_messages();
         self.poll_platform_events(ctx);
 

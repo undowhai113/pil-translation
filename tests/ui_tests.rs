@@ -600,3 +600,32 @@ fn settings_history_and_quick_input_dialogs_headless_frames() {
     );
     assert!(!quick.open);
 }
+
+#[test]
+fn test_pet_hidpi_clamping_and_reset_to_visible_spot() {
+    let cfg = AppConfig::default();
+    let mut pet = PetController::new(&cfg);
+
+    // Simulate a 1920x1080 Windows 11 laptop at 150% DPI scaling -> 1280x720 logical points
+    let logical_150 = ScreenRect {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 676,
+    };
+
+    // Previously, physical coords (1748, 920) put the pet way outside 1280x676 logical bounds.
+    pet.pos_x = 1748.0;
+    pet.pos_y = 920.0;
+    assert!(pet.clamp_to_bounds(logical_150));
+    let win = pet.window_size();
+    assert!(pet.pos_x >= 8.0 && pet.pos_x + win.x <= 1280.0);
+    assert!(pet.pos_y >= 8.0 && pet.pos_y + win.y <= 676.0);
+
+    // Resetting puts the pet cleanly near bottom-right and wakes it from sleep
+    pet.set_state(PetState::Sleeping);
+    pet.reset_to_visible_spot(logical_150);
+    assert_eq!(pet.state, PetState::Idle);
+    assert!(pet.pos_x >= 16.0 && pet.pos_x + win.x <= 1280.0);
+    assert!(pet.pos_y >= 0.0 && pet.pos_y + win.y <= 676.0);
+}

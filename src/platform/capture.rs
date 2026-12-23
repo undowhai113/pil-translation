@@ -66,8 +66,21 @@ impl ScreenCapture {
         enable_windows_dpi_awareness();
     }
 
+    /// Returns the primary monitor's DPI scale factor (e.g. `1.0`, `1.25`, `1.5`, `2.0`).
+    pub fn primary_scale_factor() -> f32 {
+        let Ok(monitors) = xcap::Monitor::all() else {
+            return 1.0;
+        };
+        monitors
+            .iter()
+            .find(|m| m.is_primary() && m.width() > 0 && m.height() > 0)
+            .or_else(|| monitors.iter().find(|m| m.width() > 0 && m.height() > 0))
+            .map(|m| sanitize_scale_factor(m.scale_factor()))
+            .unwrap_or(1.0)
+    }
+
     /// Returns the bounding rectangle covering all attached monitors in virtual desktop
-    /// coordinates (supporting negative X/Y origins on multi-monitor setups).
+    /// **physical** pixel coordinates (supporting negative X/Y origins on multi-monitor setups).
     ///
     /// Gracefully falls back to [`DEFAULT_FALLBACK_SCREEN`] in headless environments.
     pub fn virtual_screen_rect() -> ScreenRect {
@@ -90,8 +103,16 @@ impl ScreenCapture {
         compute_virtual_bounds(&rects).unwrap_or(DEFAULT_FALLBACK_SCREEN)
     }
 
-    /// Returns the primary monitor's rectangle, falling back to the first monitor or
-    /// [`DEFAULT_FALLBACK_SCREEN`] when running headless.
+    /// Returns the virtual desktop bounding rectangle converted into **logical UI points**
+    /// (suitable for `egui::ViewportBuilder::with_position` / `with_inner_size`).
+    pub fn virtual_screen_logical_rect() -> ScreenRect {
+        let phys = Self::virtual_screen_rect();
+        let scale = Self::primary_scale_factor();
+        scale_rect_to_logical(phys, scale)
+    }
+
+    /// Returns the primary monitor's rectangle in **physical** pixel coordinates, falling back
+    /// to the first monitor or [`DEFAULT_FALLBACK_SCREEN`] when running headless.
     pub fn primary_screen_rect() -> ScreenRect {
         let Ok(monitors) = xcap::Monitor::all() else {
             return DEFAULT_FALLBACK_SCREEN;
@@ -109,6 +130,22 @@ impl ScreenCapture {
             };
         }
         DEFAULT_FALLBACK_SCREEN
+    }
+
+    /// Returns the primary monitor's visible work area in **logical UI points**
+    /// (`physical_pixels / scale_factor`).
+    ///
+    /// Using logical points prevents `egui`/`winit` windows from spawning off-screen on
+    /// HiDPI Windows setups (125% / 150% / 200% scaling).
+    pub fn primary_screen_logical_rect() -> ScreenRect {
+        let scale = Self::primary_scale_factor();
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(work_area_phys) = windows_primary_work_area_physical() {
+                return scale_rect_to_logical(work_area_phys, scale);
+            }
+        }
+        scale_rect_to_logical(Self::primary_screen_rect(), scale)
     }
 
     /// Captures the full virtual desktop across all attached monitors, cleanly handling
@@ -323,6 +360,71 @@ pub fn crop_from_virtual(
     Ok(full_img.crop_imm(x0, y0, x1 - x0, y1 - y0))
 }
 
+/// Clamps a reported monitor scale factor into a safe positive range (`[0.5, 6.0]`).
+pub fn sanitize_scale_factor(raw: f32) -> f32 {
+    if raw.is_finite() && (0.5..=6.0).contains(&raw) {
+        raw
+    } else {
+        1.0
+    }
+}
+
+/// Converts a physical-pixel [`ScreenRect`] into logical UI points by dividing by `scale_factor`.
+pub fn scale_rect_to_logical(rect: ScreenRect, scale_factor: f32) -> ScreenRect {
+    let scale = sanitize_scale_factor(scale_factor);
+    ScreenRect {
+        x: (rect.x as f32 / scale).round() as i32,
+        y: (rect.y as f32 / scale).round() as i32,
+        width: ((rect.width as f32 / scale).round().max(1.0)) as u32,
+        height: ((rect.height as f32 / scale).round().max(1.0)) as u32,
+    }
+}
+
+/// Converts a logical-point [`ScreenRect`] into physical pixels by multiplying by `scale_factor`.
+pub fn scale_rect_to_physical(rect: ScreenRect, scale_factor: f32) -> ScreenRect {
+    let scale = sanitize_scale_factor(scale_factor);
+    ScreenRect {
+        x: (rect.x as f32 * scale).round() as i32,
+        y: (rect.y as f32 * scale).round() as i32,
+        width: ((rect.width as f32 * scale).round().max(1.0)) as u32,
+        height: ((rect.height as f32 * scale).round().max(1.0)) as u32,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_primary_work_area_physical() -> Option<ScreenRect> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+
+    let mut rect = RECT::default();
+    // SAFETY: `rect` is a valid mutable Win32 `RECT` pointer passed to `SPI_GETWORKAREA`.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut rect as *mut RECT).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    Some(ScreenRect {
+        x: rect.left,
+        y: rect.top,
+        width: width as u32,
+        height: height as u32,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +495,32 @@ mod tests {
         .expect("clamped crop succeeds");
         assert_eq!(cropped.width(), 80); // (-100..-60) = 40 logical * 2 = 80px
         assert_eq!(cropped.height(), 100); // (50..100) = 50 logical * 2 = 100px
+    }
+
+    #[test]
+    fn hidpi_logical_and_physical_rect_conversion_is_exact() {
+        let phys_1080p = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let logical_150 = scale_rect_to_logical(phys_1080p, 1.5);
+        assert_eq!(
+            logical_150,
+            ScreenRect {
+                x: 0,
+                y: 0,
+                width: 1280,
+                height: 720,
+            }
+        );
+
+        let back_to_phys = scale_rect_to_physical(logical_150, 1.5);
+        assert_eq!(back_to_phys, phys_1080p);
+
+        // Invalid scale factors sanitize to 1.0 safely
+        assert_eq!(scale_rect_to_logical(phys_1080p, 0.0), phys_1080p);
+        assert_eq!(scale_rect_to_logical(phys_1080p, f32::NAN), phys_1080p);
     }
 }
