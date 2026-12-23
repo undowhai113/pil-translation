@@ -751,3 +751,153 @@ fn free_floating_companion_stays_where_placed_and_docked_popover_sits_below_text
         flipped_pos.y
     );
 }
+
+#[test]
+fn result_bubble_close_pin_esc_and_click_outside_interactions() {
+    use pili_translator::ui::BubbleAction;
+
+    let (ctx, palette) = make_ctx("dark");
+    let mut bubble = ResultBubbleState::new();
+    let sample = TranslationResult {
+        source_text: "Hello Liquid Glass".to_string(),
+        translated_text: "Xin chào giao diện kính lỏng".to_string(),
+        source_lang: "en".to_string(),
+        target_lang: "vi".to_string(),
+        engine: "azure_translator".to_string(),
+        ..TranslationResult::default()
+    };
+
+    // Helper: simulate a genuine pointer click (hover -> press -> release) at `pos`.
+    let click_bubble_at = |ctx: &egui::Context,
+                           bubble: &mut ResultBubbleState,
+                           pos: Pos2|
+     -> Vec<BubbleAction> {
+        let mut actions = Vec::new();
+        for (pressed_opt, dt) in [(None, 0.016), (Some(true), 0.016), (Some(false), 0.016)] {
+            let mut input = raw_input(520.0, 260.0);
+            input.predicted_dt = dt;
+            input.events.push(Event::PointerMoved(pos));
+            if let Some(pressed) = pressed_opt {
+                input.events.push(Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    actions.extend(bubble.render(ctx, ui, &palette));
+                });
+            });
+        }
+        actions
+    };
+
+    // 1. Render Result mode & verify real click on `Ghim` toggles pinned (NOT stolen by drag_hdr!)
+    bubble.show_result(sample.clone(), Some(1), false, None);
+    for _ in 0..14 {
+        let _ = ctx.run(raw_input(520.0, 260.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = bubble.render(ctx, ui, &palette);
+            });
+        });
+    }
+    let pin_rect = bubble.pin_button_rect().expect("pin button rect");
+    let close_rect = bubble.close_button_rect().expect("close button rect");
+    assert!(
+        close_rect.left() >= pin_rect.right(),
+        "close button should sit cleanly to the right of pin button"
+    );
+
+    let _ = click_bubble_at(&ctx, &mut bubble, pin_rect.center());
+    assert!(
+        bubble.pinned,
+        "clicking Ghim must toggle pinned (header drag must not steal clicks)"
+    );
+
+    // 2. Real click on `×` must close immediately EVEN when pinned!
+    let close_actions = click_bubble_at(&ctx, &mut bubble, close_rect.center());
+    assert!(
+        !bubble.is_visible(),
+        "clicking × must close the ResultBubble immediately"
+    );
+    assert!(
+        close_actions.contains(&BubbleAction::Close),
+        "clicking × must emit BubbleAction::Close"
+    );
+
+    // 3. Real click on `×` in Loading mode (`render_header_simple`) must also close immediately!
+    bubble.show_loading("Loading OCR text...");
+    for _ in 0..12 {
+        let _ = ctx.run(raw_input(520.0, 200.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = bubble.render(ctx, ui, &palette);
+            });
+        });
+    }
+    let loading_close_rect = bubble
+        .close_button_rect()
+        .expect("loading close button rect");
+    let loading_actions = click_bubble_at(&ctx, &mut bubble, loading_close_rect.center());
+    assert!(!bubble.is_visible());
+    assert!(loading_actions.contains(&BubbleAction::Close));
+
+    // 4. Pressing ESC must close even when pinned!
+    bubble.show_result(sample.clone(), Some(2), false, None);
+    bubble.pinned = true;
+    let mut esc_in = raw_input(520.0, 260.0);
+    esc_in.events.push(Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let mut esc_actions = Vec::new();
+    let _ = ctx.run(esc_in, |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            esc_actions = bubble.render(ctx, ui, &palette);
+        });
+    });
+    assert!(!bubble.is_visible());
+    assert!(esc_actions.contains(&BubbleAction::Close));
+
+    // 5. Focus-loss dismisses unpinned bubble after it had focus, while pinned bubble stays open.
+    bubble.show_result(sample, Some(3), false, None);
+    let mut t = ctx.input(|i| i.time) + 0.02;
+    for _ in 0..24 {
+        t += 0.02;
+        let mut inp = raw_input(520.0, 260.0);
+        inp.time = Some(t);
+        inp.viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(true);
+        let _ = ctx.run(inp, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = bubble.render(ctx, ui, &palette);
+            });
+        });
+    }
+    assert!(bubble.is_visible());
+
+    // Lose focus while unpinned -> closes cleanly
+    t += 0.02;
+    let mut blur_in = raw_input(520.0, 260.0);
+    blur_in.time = Some(t);
+    blur_in
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .focused = Some(false);
+    let mut blur_actions = Vec::new();
+    let _ = ctx.run(blur_in, |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            blur_actions = bubble.render(ctx, ui, &palette);
+        });
+    });
+    assert!(!bubble.is_visible());
+    assert!(blur_actions.contains(&BubbleAction::Close));
+}
+

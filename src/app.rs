@@ -188,6 +188,7 @@ pub struct PiliApp {
     bubble_anchor_pos: Option<Pos2>,
     last_bubble_size: Option<Vec2>,
     bubble_needs_reposition: bool,
+    bubble_needs_focus: bool,
     pending_snip_capture: Option<PendingSnipCapture>,
     quit_requested: bool,
 }
@@ -299,6 +300,7 @@ impl PiliApp {
             bubble_anchor_pos: None,
             last_bubble_size: None,
             bubble_needs_reposition: false,
+            bubble_needs_focus: false,
             pending_snip_capture: None,
             quit_requested: false,
         })
@@ -374,6 +376,7 @@ impl PiliApp {
             bubble_anchor_pos: None,
             last_bubble_size: None,
             bubble_needs_reposition: false,
+            bubble_needs_focus: false,
             pending_snip_capture: None,
             quit_requested: false,
         })
@@ -859,6 +862,7 @@ impl PiliApp {
         self.bubble_anchor_pos = Some(pos);
         self.last_bubble_size = Some(desired_size);
         self.bubble_needs_reposition = true;
+        self.bubble_needs_focus = true;
     }
 
     fn cycle_wlop_avatar(&mut self) {
@@ -1101,6 +1105,7 @@ impl PiliApp {
                 }
                 BubbleAction::Close => {
                     self.bubble.hide();
+                    ctx.request_repaint();
                 }
             }
         }
@@ -1306,7 +1311,7 @@ impl PiliApp {
             }
         }
 
-        // 2. Sleek compact frosted-glass ResultBubble popover docked directly below captured text
+        // 2. Sleek compact Liquid Glass ResultBubble popover docked directly below captured text
         if self.bubble.is_visible() {
             let mut actions = Vec::new();
             let initial_size = self.bubble.preferred_size();
@@ -1330,6 +1335,7 @@ impl PiliApp {
             builder = builder.with_position(anchor_pos);
 
             let mut needs_reposition = self.bubble_needs_reposition;
+            let mut needs_focus = self.bubble_needs_focus;
             let mut last_size = self.last_bubble_size;
             let pet_pos = pos2(self.pet.pos_x, self.pet.pos_y);
             let screen_bounds = self.screen_bounds;
@@ -1338,11 +1344,28 @@ impl PiliApp {
                 ViewportId::from_hash_of("pili_result_bubble"),
                 builder,
                 |ctx, _class| {
+                    if needs_focus {
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                        needs_focus = false;
+                    }
+
                     CentralPanel::default()
                         .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(ctx, |ui| {
                             actions = self.bubble.render(ctx, ui, &self.palette);
                         });
+
+                    if ctx.input(|i| i.viewport().close_requested()) {
+                        self.bubble.hide();
+                    }
+
+                    // If closed during this frame (× click, ESC, click-outside, or OS close),
+                    // hide immediately and wake the root viewport so eframe drops the OS window!
+                    if !self.bubble.is_visible() {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                        return;
+                    }
 
                     // Smoothly keep viewport height snug to card content & anchored below selection
                     let target_size = self.bubble.preferred_size();
@@ -1355,7 +1378,9 @@ impl PiliApp {
                     if size_changed || needs_reposition {
                         last_size = Some(target_size);
                         ctx.send_viewport_cmd(ViewportCommand::InnerSize(target_size));
-                        if needs_reposition || self.bubble.anchor_rect().is_some() {
+                        if needs_reposition
+                            || (!self.bubble.pinned && self.bubble.anchor_rect().is_some())
+                        {
                             let docked_pos = compute_docked_bubble_pos(
                                 self.bubble.anchor_rect(),
                                 pet_pos,
@@ -1367,14 +1392,11 @@ impl PiliApp {
                         }
                         needs_reposition = false;
                     }
-
-                    if ctx.input(|i| i.viewport().close_requested()) {
-                        self.bubble.hide();
-                    }
                 },
             );
             self.last_bubble_size = last_size;
             self.bubble_needs_reposition = needs_reposition;
+            self.bubble_needs_focus = needs_focus;
             self.handle_bubble_actions(actions, ctx);
         }
 
@@ -1404,6 +1426,10 @@ impl PiliApp {
                         });
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.inplace.hide();
+                    }
+                    if !self.inplace.is_visible() {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 },
             );
@@ -1449,6 +1475,10 @@ impl PiliApp {
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.live_box.hide();
                     }
+                    if !self.live_box.visible {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
                 },
             );
 
@@ -1459,6 +1489,7 @@ impl PiliApp {
                     }
                     LiveBoxAction::Close => {
                         self.live_box.hide();
+                        ctx.request_repaint();
                     }
                 }
             }
@@ -1488,6 +1519,10 @@ impl PiliApp {
                     });
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.settings.open = false;
+                    }
+                    if !self.settings.open {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 },
             );
@@ -1522,6 +1557,10 @@ impl PiliApp {
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.history_dialog.open = false;
                     }
+                    if !self.history_dialog.open {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
                 },
             );
             self.handle_history_actions(actions, ctx);
@@ -1548,6 +1587,10 @@ impl PiliApp {
                         });
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.quick_input.open = false;
+                    }
+                    if !self.quick_input.open {
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+                        ctx.request_repaint_of(ViewportId::ROOT);
                     }
                 },
             );
@@ -1576,6 +1619,7 @@ impl PiliApp {
                     }
                     QuickInputAction::Close => {
                         self.quick_input.open = false;
+                        ctx.request_repaint();
                     }
                 }
             }

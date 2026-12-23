@@ -135,8 +135,11 @@ pub struct ResultBubbleState {
     copied_notice_secs: f32,
     open_elapsed: f32,
     shimmer_time: f32,
+    seen_focus: bool,
     anchor_rect: Option<ScreenRect>,
     measured_height: Option<f32>,
+    last_close_btn_rect: Option<Rect>,
+    last_pin_btn_rect: Option<Rect>,
     avatar_image: Option<ColorImage>,
     avatar_generation: u64,
     avatar_texture: Option<(u64, TextureHandle)>,
@@ -172,12 +175,25 @@ impl ResultBubbleState {
             copied_notice_secs: 0.0,
             open_elapsed: 0.0,
             shimmer_time: 0.0,
+            seen_focus: false,
             anchor_rect: None,
             measured_height: None,
+            last_close_btn_rect: None,
+            last_pin_btn_rect: None,
             avatar_image: None,
             avatar_generation: 0,
             avatar_texture: None,
         }
+    }
+
+    /// Returns the last rendered screen rect of the header close (`×`) button.
+    pub fn close_button_rect(&self) -> Option<Rect> {
+        self.last_close_btn_rect
+    }
+
+    /// Returns the last rendered screen rect of the header pin (`Ghim`) button.
+    pub fn pin_button_rect(&self) -> Option<Rect> {
+        self.last_pin_btn_rect
     }
 
     /// Sets the mini circular avatar displayed inside the popover header (matching the active skin).
@@ -204,6 +220,7 @@ impl ResultBubbleState {
         if !was_visible {
             self.open_elapsed = 0.0;
         }
+        self.seen_focus = false;
         self.shimmer_time = 0.0;
         self.measured_height = None;
         self.mode = BubbleMode::Loading {
@@ -224,6 +241,7 @@ impl ResultBubbleState {
         if !was_visible {
             self.open_elapsed = 0.0;
         }
+        self.seen_focus = false;
         // When docked directly under snipped screen text, keep source collapsed by default so
         // the popover stays ultra-compact while the original text sits visibly right above it!
         self.source_expanded = capture_rect.is_none() && result.source_text.chars().count() <= 100;
@@ -246,6 +264,7 @@ impl ResultBubbleState {
         if !was_visible {
             self.open_elapsed = 0.0;
         }
+        self.seen_focus = false;
         self.measured_height = None;
         self.mode = BubbleMode::Error {
             message: message.into(),
@@ -270,9 +289,13 @@ impl ResultBubbleState {
     /// Hides the popover immediately (even if pinned).
     pub fn hide(&mut self) {
         self.visible = false;
+        self.pinned = false;
+        self.seen_focus = false;
         self.mode = BubbleMode::Hidden;
         self.anchor_rect = None;
         self.measured_height = None;
+        self.last_close_btn_rect = None;
+        self.last_pin_btn_rect = None;
     }
 
     /// Dismisses the popover only when it is not pinned.
@@ -367,10 +390,26 @@ impl ResultBubbleState {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.pinned {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.hide();
             actions.push(BubbleAction::Close);
             return actions;
+        }
+
+        // Smoothly dismiss unpinned popover when user clicks outside onto another app/window
+        let viewport_focused = ctx.input(|i| i.viewport().focused);
+        if self.open_elapsed >= 0.30 {
+            if viewport_focused == Some(true) {
+                self.seen_focus = true;
+            } else if viewport_focused == Some(false)
+                && self.seen_focus
+                && !self.pinned
+                && !matches!(self.mode, BubbleMode::Loading { .. })
+            {
+                self.hide();
+                actions.push(BubbleAction::Close);
+                return actions;
+            }
         }
 
         // Subtle smooth entrance glide (5px -> 0px)
@@ -451,6 +490,9 @@ impl ResultBubbleState {
                         capture_rect,
                     } => {
                         // 1. Sleek draggable header: mini avatar + lang pair + engine + latency | Pin + Close
+                        let mut right_controls_min_x = f32::INFINITY;
+                        let mut pointer_on_header_btn = false;
+
                         let header_resp = ui.horizontal(|ui| {
                             if let Some(tex) = &avatar_tex {
                                 ui.add(Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
@@ -499,21 +541,26 @@ impl ResultBubbleState {
                                 } else {
                                     palette.border
                                 };
-                                if ui
+                                let close_resp = ui
                                     .add(
                                         egui::Button::new(
                                             RichText::new("×")
-                                                .size(14.5)
+                                                .size(15.0)
                                                 .color(palette.text_primary)
                                                 .strong(),
                                         )
+                                        .min_size(Vec2::new(28.0, 24.0))
                                         .fill(glass_btn_bg)
                                         .stroke(Stroke::new(0.95_f32, glass_btn_rim))
                                         .corner_radius(CornerRadius::same(11)),
                                     )
-                                    .on_hover_text("Đóng (ESC)")
-                                    .clicked()
-                                {
+                                    .on_hover_text("Đóng (ESC)");
+                                self.last_close_btn_rect = Some(close_resp.rect);
+                                right_controls_min_x =
+                                    right_controls_min_x.min(close_resp.rect.left());
+                                pointer_on_header_btn |=
+                                    close_resp.hovered() || close_resp.is_pointer_button_down_on();
+                                if close_resp.clicked() {
                                     self.hide();
                                     actions.push(BubbleAction::Close);
                                 }
@@ -537,31 +584,49 @@ impl ResultBubbleState {
                                     Stroke::new(0.95_f32, glass_btn_rim)
                                 };
                                 let pin_label = if self.pinned { "Đã ghim" } else { "Ghim" };
-                                if ui
+                                let pin_resp = ui
                                     .add(
                                         egui::Button::new(
                                             RichText::new(pin_label).size(11.3).color(pin_fg),
                                         )
+                                        .min_size(Vec2::new(44.0, 24.0))
                                         .fill(pin_fill)
                                         .stroke(pin_stroke)
                                         .corner_radius(CornerRadius::same(11)),
                                     )
-                                    .on_hover_text("Ghim thẻ kết quả trên màn hình")
-                                    .clicked()
-                                {
+                                    .on_hover_text("Ghim thẻ kết quả trên màn hình");
+                                self.last_pin_btn_rect = Some(pin_resp.rect);
+                                right_controls_min_x =
+                                    right_controls_min_x.min(pin_resp.rect.left());
+                                pointer_on_header_btn |=
+                                    pin_resp.hovered() || pin_resp.is_pointer_button_down_on();
+                                if pin_resp.clicked() {
                                     self.pinned = !self.pinned;
                                 }
                             });
                         });
 
-                        // Drag empty header area natively to reposition a pinned popover smoothly
-                        let drag_hdr = ui.interact(
-                            header_resp.response.rect,
-                            ui.id().with("pili_bubble_hdr_drag"),
-                            Sense::drag(),
-                        );
-                        if drag_hdr.drag_started() {
-                            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                        // Drag ONLY the non-overlapping header area strictly to the left of [Ghim][×]
+                        // so `Sense::drag()` NEVER steals clicks from the Close or Pin buttons!
+                        let hdr_rect = header_resp.response.rect;
+                        let drag_right = (right_controls_min_x - 8.0).min(hdr_rect.right());
+                        if drag_right > hdr_rect.left() + 24.0 {
+                            let drag_rect = Rect::from_min_max(
+                                hdr_rect.min,
+                                Pos2::new(drag_right, hdr_rect.max.y),
+                            );
+                            let drag_hdr = ui.interact(
+                                drag_rect,
+                                ui.id().with("pili_bubble_hdr_drag"),
+                                Sense::click_and_drag(),
+                            );
+                            if drag_hdr.secondary_clicked() {
+                                self.hide();
+                                actions.push(BubbleAction::Close);
+                            } else if drag_hdr.drag_started() && !pointer_on_header_btn {
+                                self.pinned = true;
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
                         }
 
                         ui.add_space(6.0);
@@ -926,6 +991,8 @@ impl ResultBubbleState {
         title: &str,
         actions: &mut Vec<BubbleAction>,
     ) {
+        let mut close_left_x = f32::INFINITY;
+        let mut close_hovered = false;
         let hdr = ui.horizontal(|ui| {
             if let Some(tex) = avatar_tex {
                 ui.add(Image::new(tex).fit_to_exact_size(Vec2::splat(22.0)));
@@ -937,31 +1004,56 @@ impl ResultBubbleState {
                 palette.accent_violet,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
+                let glass_btn_bg = if palette.is_dark {
+                    Color32::from_rgba_unmultiplied(18, 30, 56, 186)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+                };
+                let glass_btn_rim = if palette.is_dark {
+                    Color32::from_rgba_unmultiplied(206, 232, 255, 78)
+                } else {
+                    palette.border
+                };
+                let close_resp = ui
                     .add(
                         egui::Button::new(
                             RichText::new("×")
                                 .size(15.0)
-                                .color(palette.text_secondary)
+                                .color(palette.text_primary)
                                 .strong(),
                         )
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::NONE),
+                        .min_size(Vec2::new(28.0, 24.0))
+                        .fill(glass_btn_bg)
+                        .stroke(Stroke::new(0.95_f32, glass_btn_rim))
+                        .corner_radius(CornerRadius::same(11)),
                     )
-                    .clicked()
-                {
+                    .on_hover_text("Đóng (ESC)");
+                self.last_close_btn_rect = Some(close_resp.rect);
+                close_left_x = close_resp.rect.left();
+                close_hovered = close_resp.hovered() || close_resp.is_pointer_button_down_on();
+                if close_resp.clicked() {
                     self.hide();
                     actions.push(BubbleAction::Close);
                 }
             });
         });
-        let drag_hdr = ui.interact(
-            hdr.response.rect,
-            ui.id().with("pili_bubble_simple_drag"),
-            Sense::drag(),
-        );
-        if drag_hdr.drag_started() {
-            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+
+        let hdr_rect = hdr.response.rect;
+        let drag_right = (close_left_x - 8.0).min(hdr_rect.right());
+        if drag_right > hdr_rect.left() + 24.0 {
+            let drag_rect =
+                Rect::from_min_max(hdr_rect.min, Pos2::new(drag_right, hdr_rect.max.y));
+            let drag_hdr = ui.interact(
+                drag_rect,
+                ui.id().with("pili_bubble_simple_drag"),
+                Sense::click_and_drag(),
+            );
+            if drag_hdr.secondary_clicked() {
+                self.hide();
+                actions.push(BubbleAction::Close);
+            } else if drag_hdr.drag_started() && !close_hovered {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
         }
     }
 }
@@ -1254,29 +1346,61 @@ impl InPlaceOverlayState {
         let font_size = self.fitted_font_size(full_rect.width(), full_rect.height());
         let bg_slot = ui.painter().add(egui::Shape::Noop);
 
-        let mut closed = false;
+        let mut closed = ctx.input(|i| i.pointer.secondary_clicked());
         let card_resp = Frame::NONE
             .outer_margin(Margin::same(2))
             .inner_margin(Margin::symmetric(11, 8))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                let resp = ui.interact(full_rect, ui.id().with("inplace_bg"), Sense::click());
-                if resp.clicked() {
-                    closed = true;
-                }
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_bg = if palette.is_dark {
+                            Color32::from_rgba_unmultiplied(18, 30, 56, 196)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 215)
+                        };
+                        let close_rim = if palette.is_dark {
+                            Color32::from_rgba_unmultiplied(206, 232, 255, 84)
+                        } else {
+                            palette.border
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("×")
+                                        .size(13.5)
+                                        .color(palette.text_primary)
+                                        .strong(),
+                                )
+                                .min_size(Vec2::new(24.0, 20.0))
+                                .fill(close_bg)
+                                .stroke(Stroke::new(0.9_f32, close_rim))
+                                .corner_radius(CornerRadius::same(10)),
+                            )
+                            .on_hover_text("Đóng lớp phủ (Click / ESC)")
+                            .clicked()
+                        {
+                            closed = true;
+                        }
+                    });
+                });
                 ScrollArea::vertical()
                     .id_salt("pili_inplace_scroll")
                     .show(ui, |ui| {
-                        ui.add(
+                        let lbl = ui.add(
                             Label::new(
                                 RichText::new(&self.text)
                                     .size(font_size)
                                     .color(palette.text_primary),
                             )
+                            .sense(Sense::click())
                             .wrap(),
                         );
+                        if lbl.clicked() {
+                            closed = true;
+                        }
                     });
-                if full_rect.height() >= 48.0 {
+                if full_rect.height() >= 56.0 {
                     ui.with_layout(Layout::right_to_left(Align::BOTTOM), |ui| {
                         ui.label(
                             RichText::new("Click / ESC để đóng")
@@ -1286,6 +1410,10 @@ impl InPlaceOverlayState {
                     });
                 }
             });
+
+        if ctx.input(|i| i.pointer.primary_clicked()) {
+            closed = true;
+        }
 
         ui.painter().set(
             bg_slot,
