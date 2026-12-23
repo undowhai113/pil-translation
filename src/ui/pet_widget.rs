@@ -12,6 +12,7 @@ use egui::{
 
 use crate::assets::{SpriteManager, WLOP_AVATARS};
 use crate::models::{AppConfig, PetState, ScreenRect};
+use crate::ui::theme::{paint_liquid_glass_surface, ThemePalette};
 
 /// Actions emitted by [`PetController`] for the host application (`PiliApp`) to execute.
 #[derive(Debug, Clone, PartialEq)]
@@ -588,40 +589,42 @@ impl PetController {
         ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
-            // 1. Sleek frosted-glass mini toast pill centered snugly above companion
+            let glass_palette = ThemePalette::dark();
+            // 1. Floating Liquid Glass toast capsule centered snugly above companion
             if let Some(msg) = self.toast_text.clone() {
                 let fade = (self.toast_remaining / 0.35).clamp(0.0, 1.0);
-                let bg_alpha = (236.0 * fade).round() as u8;
-                let border_alpha = (210.0 * fade).round() as u8;
                 let fg_alpha = (255.0 * fade).round() as u8;
                 let toast_galley = ui.painter().layout_no_wrap(
                     msg.clone(),
                     egui::FontId::proportional(11.8),
                     Color32::WHITE,
                 );
-                let toast_w = (toast_galley.size().x + 24.0).min(ui.available_width() - 8.0);
+                let toast_w = (toast_galley.size().x + 28.0).min(ui.available_width() - 8.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(toast_w, 28.0),
+                    Vec2::new(toast_w, 29.0),
                     Layout::centered_and_justified(egui::Direction::LeftToRight),
                     |ui| {
+                        let rect = ui.max_rect();
+                        paint_liquid_glass_surface(
+                            ui.painter(),
+                            rect,
+                            14.5,
+                            &glass_palette,
+                            fade,
+                            false,
+                        );
                         Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(15, 20, 36, bg_alpha))
-                            .stroke(Stroke::new(
-                                1.1_f32,
-                                Color32::from_rgba_unmultiplied(134, 174, 255, border_alpha),
-                            ))
-                            .corner_radius(CornerRadius::same(13))
-                            .inner_margin(Margin::symmetric(11, 4))
+                            .inner_margin(Margin::symmetric(12, 4))
                             .show(ui, |ui| {
                                 ui.label(
                                     RichText::new(msg).size(11.8).color(
-                                        Color32::from_rgba_unmultiplied(236, 242, 255, fg_alpha),
+                                        Color32::from_rgba_unmultiplied(244, 248, 255, fg_alpha),
                                     ),
                                 );
                             });
                     },
                 );
-                ui.add_space(3.0);
+                ui.add_space(4.0);
             } else {
                 ui.add_space(4.0);
             }
@@ -831,32 +834,33 @@ impl PetController {
                 });
             }
 
-            // 3. Sleek glass floating quick-action dock centered symmetrically below avatar
+            // 3. Apple-inspired Liquid Glass floating quick-action capsule centered below orb
             if self.quick_bar_open || self.dock_progress > 0.02 {
                 let p = ease_out_cubic(self.dock_progress);
-                ui.add_space(2.0 + (1.0 - p) * 5.0);
-                let bg_a = (238.0 * p).round() as u8;
-                let rim_a = (190.0 * p).round() as u8;
-                let dock_w = 336.0_f32.min(ui.available_width() - 4.0);
+                ui.add_space(3.0 + (1.0 - p) * 5.0);
+                let dock_w = 342.0_f32.min(ui.available_width() - 4.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(dock_w, 36.0),
+                    Vec2::new(dock_w, 38.0),
                     Layout::centered_and_justified(egui::Direction::LeftToRight),
                     |ui| {
+                        let dock_rect = ui.max_rect();
+                        paint_liquid_glass_surface(
+                            ui.painter(),
+                            dock_rect,
+                            18.0,
+                            &glass_palette,
+                            p,
+                            false,
+                        );
                         Frame::NONE
-                            .fill(Color32::from_rgba_unmultiplied(15, 20, 36, bg_a))
-                            .stroke(Stroke::new(
-                                1.0_f32,
-                                Color32::from_rgba_unmultiplied(112, 146, 224, rim_a),
-                            ))
-                            .corner_radius(CornerRadius::same(14))
-                            .inner_margin(Margin::symmetric(7, 5))
+                            .inner_margin(Margin::symmetric(8, 5))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    ui.spacing_mut().item_spacing.x = 4.5;
                                     if quick_bar_btn(
                                         ui,
                                         "Khoanh dịch",
-                                        "Khoanh vùng dịch trực tiếp không chớp màn hình (Alt+Q)",
+                                        "Khoanh vùng dịch trực tiếp Liquid Glass (Alt+Q)",
                                         true,
                                         p,
                                     ) {
@@ -938,7 +942,7 @@ impl PetController {
     }
 }
 
-/// Paints soft drop shadow + breathing celestial sapphire/gold aura behind the circular avatar.
+/// Paints soft drop shadow + breathing Liquid Glass aura behind the circular avatar orb.
 fn paint_medallion_backdrop(
     painter: &egui::Painter,
     center: Pos2,
@@ -950,48 +954,52 @@ fn paint_medallion_backdrop(
 ) {
     let breath = (t * 2.2).sin() * 0.5 + 0.5;
 
-    // Soft floating drop shadow directly below the medallion
+    // Soft floating ambient drop shadow
     let shadow_center = Pos2::new(center.x, center.y + 4.5);
     painter.circle_filled(
         shadow_center,
-        radius + 2.5,
-        Color32::from_rgba_unmultiplied(6, 10, 22, (74.0 * alpha_scale).round() as u8),
+        radius + 3.0,
+        Color32::from_rgba_unmultiplied(4, 9, 22, (84.0 * alpha_scale).round() as u8),
     );
 
-    // Ambient breathing halo color adapts gracefully to companion mood
     let (hr, hg, hb, base_a) = match state {
-        PetState::Thinking => (86u8, 198u8, 255u8, 54.0 + breath * 26.0),
-        PetState::Speaking => (250, 208, 98, 56.0 + breath * 28.0),
-        PetState::Dragged => (126, 214, 255, 62.0),
-        PetState::Sleeping | PetState::Ghost => (108, 134, 212, 24.0 + breath * 10.0),
+        PetState::Thinking => (88u8, 206u8, 255u8, 56.0 + breath * 26.0),
+        PetState::Speaking => (254, 218, 114, 58.0 + breath * 28.0),
+        PetState::Dragged => (144, 222, 255, 64.0),
+        PetState::Sleeping | PetState::Ghost => (118, 152, 224, 22.0 + breath * 10.0),
         _ => (
-            lerp_u8(110, 248, hover * 0.45),
-            lerp_u8(168, 210, hover * 0.45),
-            lerp_u8(255, 132, hover * 0.45),
-            28.0 + breath * 18.0 + hover * 30.0,
+            lerp_u8(122, 238, hover * 0.4),
+            lerp_u8(196, 228, hover * 0.4),
+            255u8,
+            26.0 + breath * 16.0 + hover * 30.0,
         ),
     };
 
-    // Multi-step soft radial bloom (outer -> inner)
-    for (expand, weight) in [(8.5_f32, 0.24_f32), (5.0, 0.48), (2.2, 0.85)] {
+    for (expand, weight) in [(9.0_f32, 0.22_f32), (5.2, 0.45), (2.2, 0.82)] {
         let a = (base_a * weight * alpha_scale).clamp(0.0, 255.0).round() as u8;
-        painter.circle_filled(center, radius + expand, Color32::from_rgba_unmultiplied(hr, hg, hb, a));
+        painter.circle_filled(
+            center,
+            radius + expand,
+            Color32::from_rgba_unmultiplied(hr, hg, hb, a),
+        );
     }
 
-    // Harmonic expanding ripple when Speaking
     if state == PetState::Speaking {
         let phase = (t * 1.15).fract();
-        let ripple_r = radius + 2.0 + phase * 9.0;
-        let ripple_a = ((1.0 - phase) * 145.0 * alpha_scale).round() as u8;
+        let ripple_r = radius + 2.0 + phase * 9.5;
+        let ripple_a = ((1.0 - phase) * 150.0 * alpha_scale).round() as u8;
         painter.circle_stroke(
             center,
             ripple_r,
-            Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(252, 216, 114, ripple_a)),
+            Stroke::new(
+                1.5_f32,
+                Color32::from_rgba_unmultiplied(254, 224, 134, ripple_a),
+            ),
         );
     }
 }
 
-/// Paints the crisp luminous medallion border and 60fps orbiting comet / starlight spark.
+/// Paints the Liquid Glass crystal dome rim, curved specular highlight crescent, and 60fps comet.
 fn paint_medallion_foreground_ring(
     painter: &egui::Painter,
     center: Pos2,
@@ -1002,41 +1010,83 @@ fn paint_medallion_foreground_ring(
     alpha_scale: f32,
 ) {
     let ring_r = radius + 0.6;
+    // 1. Crisp frosted crystal outer Fresnel ring
     let ring_col = match state {
         PetState::Thinking => Color32::from_rgba_unmultiplied(
-            116,
-            210,
+            138,
+            220,
             255,
-            (195.0 * alpha_scale).round() as u8,
-        ),
-        PetState::Speaking => Color32::from_rgba_unmultiplied(
-            252,
-            214,
-            110,
             (215.0 * alpha_scale).round() as u8,
         ),
-        PetState::Dragged => Color32::from_rgba_unmultiplied(
-            162,
-            228,
-            255,
+        PetState::Speaking => Color32::from_rgba_unmultiplied(
+            254,
+            222,
+            128,
             (225.0 * alpha_scale).round() as u8,
         ),
+        PetState::Dragged => Color32::from_rgba_unmultiplied(
+            188,
+            236,
+            255,
+            (235.0 * alpha_scale).round() as u8,
+        ),
         PetState::Sleeping | PetState::Ghost => Color32::from_rgba_unmultiplied(
-            124,
-            148,
-            214,
-            (110.0 * alpha_scale).round() as u8,
+            144,
+            174,
+            228,
+            (118.0 * alpha_scale).round() as u8,
         ),
         _ => Color32::from_rgba_unmultiplied(
-            lerp_u8(146, 252, hover * 0.65),
-            lerp_u8(186, 218, hover * 0.65),
-            lerp_u8(255, 134, hover * 0.65),
-            ((165.0 + hover * 75.0) * alpha_scale).round() as u8,
+            lerp_u8(198, 255, hover * 0.7),
+            lerp_u8(224, 250, hover * 0.7),
+            255,
+            ((152.0 + hover * 82.0) * alpha_scale).round() as u8,
         ),
     };
-    painter.circle_stroke(center, ring_r, Stroke::new(1.5 + hover * 0.5, ring_col));
+    painter.circle_stroke(center, ring_r, Stroke::new(1.5 + hover * 0.4, ring_col));
 
-    // Smooth 60fps orbiting luminous comet arc while Thinking
+    // 2. Signature Liquid Glass curved top-left specular crescent reflection on the crystal bezel
+    let spec_segs = 14usize;
+    let arc_start = -PI * 0.88;
+    let arc_end = -PI * 0.16;
+    for i in 0..spec_segs {
+        let f0 = i as f32 / spec_segs as f32;
+        let f1 = (i + 1) as f32 / spec_segs as f32;
+        let mid = (f0 + f1) * 0.5;
+        let arch = (mid * PI).sin().powf(0.8);
+        let a0 = arc_start + f0 * (arc_end - arc_start);
+        let a1 = arc_start + f1 * (arc_end - arc_start);
+        let r_inner = ring_r - 1.1;
+        let p0 = Pos2::new(center.x + a0.cos() * r_inner, center.y + a0.sin() * r_inner);
+        let p1 = Pos2::new(center.x + a1.cos() * r_inner, center.y + a1.sin() * r_inner);
+        let sa = ((196.0 + hover * 48.0) * arch * alpha_scale).round() as u8;
+        painter.line_segment(
+            [p0, p1],
+            Stroke::new(2.0_f32 * arch + 0.6, Color32::from_rgba_unmultiplied(255, 255, 255, sa)),
+        );
+    }
+
+    // 3. Delicate bottom-right cyan caustic bounce reflection
+    let caust_segs = 10usize;
+    let c_start = PI * 0.15;
+    let c_end = PI * 0.85;
+    for i in 0..caust_segs {
+        let f0 = i as f32 / caust_segs as f32;
+        let f1 = (i + 1) as f32 / caust_segs as f32;
+        let arch = (((f0 + f1) * 0.5) * PI).sin();
+        let a0 = c_start + f0 * (c_end - c_start);
+        let a1 = c_start + f1 * (c_end - c_start);
+        let r_inner = ring_r - 0.8;
+        let p0 = Pos2::new(center.x + a0.cos() * r_inner, center.y + a0.sin() * r_inner);
+        let p1 = Pos2::new(center.x + a1.cos() * r_inner, center.y + a1.sin() * r_inner);
+        let ca = (118.0 * arch * alpha_scale).round() as u8;
+        painter.line_segment(
+            [p0, p1],
+            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(128, 214, 255, ca)),
+        );
+    }
+
+    // 4. Smooth 60fps orbiting luminous comet arc while Thinking
     if state == PetState::Thinking {
         let head_angle = t * 4.2;
         let segments = 20usize;
@@ -1046,53 +1096,78 @@ fn paint_medallion_foreground_ring(
             let f1 = (i + 1) as f32 / segments as f32;
             let a0 = head_angle - f0 * arc_span;
             let a1 = head_angle - f1 * arc_span;
-            let p0 = Pos2::new(center.x + a0.cos() * (ring_r + 1.4), center.y + a0.sin() * (ring_r + 1.4));
-            let p1 = Pos2::new(center.x + a1.cos() * (ring_r + 1.4), center.y + a1.sin() * (ring_r + 1.4));
+            let p0 = Pos2::new(
+                center.x + a0.cos() * (ring_r + 1.5),
+                center.y + a0.sin() * (ring_r + 1.5),
+            );
+            let p1 = Pos2::new(
+                center.x + a1.cos() * (ring_r + 1.5),
+                center.y + a1.sin() * (ring_r + 1.5),
+            );
             let tail_fade = (1.0 - f0).powf(1.5);
-            let seg_a = (240.0 * tail_fade * alpha_scale).round() as u8;
+            let seg_a = (242.0 * tail_fade * alpha_scale).round() as u8;
             let seg_col = Color32::from_rgba_unmultiplied(
-                lerp_u8(96, 255, 1.0 - f0),
-                lerp_u8(204, 232, 1.0 - f0),
-                lerp_u8(255, 168, 1.0 - f0),
+                lerp_u8(102, 255, 1.0 - f0),
+                lerp_u8(212, 248, 1.0 - f0),
+                255,
                 seg_a,
             );
             painter.line_segment([p0, p1], Stroke::new(2.4 * tail_fade + 0.7, seg_col));
         }
         let tip = Pos2::new(
-            center.x + head_angle.cos() * (ring_r + 1.4),
-            center.y + head_angle.sin() * (ring_r + 1.4),
+            center.x + head_angle.cos() * (ring_r + 1.5),
+            center.y + head_angle.sin() * (ring_r + 1.5),
         );
         painter.circle_filled(
             tip,
             3.0,
-            Color32::from_rgba_unmultiplied(255, 244, 196, (245.0 * alpha_scale).round() as u8),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (250.0 * alpha_scale).round() as u8),
         );
     } else if !matches!(state, PetState::Sleeping | PetState::Ghost) {
-        // Subtle celestial starlight spark gliding slowly along the circular rim
+        // Subtle starlight spark gliding slowly along the Liquid Glass bezel
         let angle = (t * 0.55) % TAU;
         let spark = Pos2::new(
             center.x + angle.cos() * (ring_r + 0.5),
             center.y + angle.sin() * (ring_r + 0.5),
         );
-        let glow_a = ((110.0 + hover * 90.0) * alpha_scale).round() as u8;
-        let core_a = ((210.0 + hover * 45.0) * alpha_scale).round() as u8;
-        painter.circle_filled(spark, 3.6, Color32::from_rgba_unmultiplied(250, 214, 118, glow_a));
-        painter.circle_filled(spark, 1.8, Color32::from_rgba_unmultiplied(255, 248, 224, core_a));
+        let glow_a = ((118.0 + hover * 90.0) * alpha_scale).round() as u8;
+        let core_a = ((225.0 + hover * 30.0) * alpha_scale).round() as u8;
+        painter.circle_filled(
+            spark,
+            3.6,
+            Color32::from_rgba_unmultiplied(156, 224, 255, glow_a),
+        );
+        painter.circle_filled(
+            spark,
+            1.8,
+            Color32::from_rgba_unmultiplied(255, 255, 255, core_a),
+        );
     }
 }
 
 fn quick_bar_btn(ui: &mut Ui, label: &str, tooltip: &str, primary: bool, alpha: f32) -> bool {
     let fill = if primary {
-        Color32::from_rgba_unmultiplied(92, 128, 246, (238.0 * alpha).round() as u8)
+        Color32::from_rgba_unmultiplied(60, 150, 255, (236.0 * alpha).round() as u8)
     } else {
-        Color32::from_rgba_unmultiplied(34, 42, 68, (224.0 * alpha).round() as u8)
+        Color32::from_rgba_unmultiplied(20, 32, 58, (186.0 * alpha).round() as u8)
     };
-    let fg = Color32::from_rgba_unmultiplied(242, 246, 255, (255.0 * alpha).round() as u8);
+    let stroke = if primary {
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(255, 255, 255, (150.0 * alpha).round() as u8),
+        )
+    } else {
+        Stroke::new(
+            0.95_f32,
+            Color32::from_rgba_unmultiplied(212, 234, 255, (76.0 * alpha).round() as u8),
+        )
+    };
+    let fg = Color32::from_rgba_unmultiplied(248, 251, 255, (255.0 * alpha).round() as u8);
     ui.add(
         egui::Button::new(RichText::new(label).size(11.5).color(fg).strong())
             .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(8)),
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(12)),
     )
     .on_hover_text(tooltip)
     .clicked()

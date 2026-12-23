@@ -8,7 +8,7 @@ use egui::{
 };
 
 use crate::models::ScreenRect;
-use crate::ui::theme::{pill_badge, ThemePalette};
+use crate::ui::theme::{liquid_glass_surface_shape, pill_badge, ThemePalette};
 
 /// Actions emitted by [`LiveBoxState::render`].
 #[derive(Debug, Clone, PartialEq)]
@@ -187,27 +187,27 @@ impl LiveBoxState {
                 Color32::from_rgba_unmultiplied(12, 16, 28, 12),
             );
 
-            // Dashed glowing border (emerald when scanning, amber when paused)
+            // Dashed glowing Liquid Glass border (liquid-aqua when scanning, amber when paused)
             let (glow_col, dash_col) = if self.paused {
                 (
                     Color32::from_rgba_unmultiplied(252, 211, 77, 70),
-                    Color32::from_rgb(252, 211, 77),
+                    Color32::from_rgb(252, 218, 112),
                 )
             } else {
                 (
-                    Color32::from_rgba_unmultiplied(116, 224, 206, 85),
-                    Color32::from_rgb(134, 239, 172),
+                    Color32::from_rgba_unmultiplied(116, 218, 255, 86),
+                    Color32::from_rgb(154, 232, 255),
                 )
             };
             painter.rect_stroke(
                 inner_rect.expand(1.5),
-                CornerRadius::same(9),
-                Stroke::new(4.0_f32, glow_col),
+                CornerRadius::same(11),
+                Stroke::new(3.8_f32, glow_col),
                 StrokeKind::Outside,
             );
-            draw_dashed_rect(&painter, inner_rect, 10.0, 6.0, Stroke::new(2.0_f32, dash_col));
+            draw_dashed_rect(&painter, inner_rect, 10.0, 6.0, Stroke::new(1.9_f32, dash_col));
 
-            // Inner size readout badge (top-left)
+            // Inner size readout badge (top-left Liquid Glass capsule)
             let dims = format!(
                 "{} × {} px",
                 inner_rect.width().round() as u32,
@@ -219,22 +219,22 @@ impl LiveBoxState {
                 Align2::LEFT_TOP,
                 &dims,
                 FontId::monospace(11.5),
-                Color32::from_rgba_unmultiplied(15, 17, 28, 215),
-                Color32::from_rgb(220, 226, 245),
+                Color32::from_rgba_unmultiplied(14, 22, 40, 206),
+                Color32::from_rgb(232, 244, 255),
             );
 
-            // Live status pill (top-right): green "● Đang quét" or amber "⏸ Tạm dừng"
+            // Live status pill (top-right Liquid Glass capsule)
             let (status_txt, status_bg, status_fg) = if self.paused {
                 (
                     "⏸ Tạm dừng",
-                    Color32::from_rgba_unmultiplied(68, 52, 18, 228),
-                    Color32::from_rgb(252, 211, 77),
+                    Color32::from_rgba_unmultiplied(68, 52, 18, 218),
+                    Color32::from_rgb(254, 218, 112),
                 )
             } else {
                 (
                     "● Đang quét",
-                    Color32::from_rgba_unmultiplied(18, 56, 44, 228),
-                    Color32::from_rgb(134, 239, 172),
+                    Color32::from_rgba_unmultiplied(16, 60, 56, 218),
+                    Color32::from_rgb(134, 244, 184),
                 )
             };
             draw_overlay_tag(
@@ -247,22 +247,16 @@ impl LiveBoxState {
                 status_fg,
             );
 
-            // 2. Sleek Dark Bottom Subtitle Bar
-            let bg_alpha = (self.opacity.clamp(0.35, 1.0) * 255.0).round() as u8;
-            let bar_bg = Color32::from_rgba_unmultiplied(
-                palette.subtitle_bg.r(),
-                palette.subtitle_bg.g(),
-                palette.subtitle_bg.b(),
-                bg_alpha,
-            );
+            // 2. Sleek Liquid Glass Bottom Subtitle Slab
+            let bar_alpha = self.opacity.clamp(0.45, 1.0);
+            let bar_bg_slot = ui.painter().add(egui::Shape::Noop);
+            let dark_glass = ThemePalette::dark();
 
-            Frame::NONE
-                .fill(bar_bg)
-                .stroke(Stroke::new(1.1_f32, Color32::from_rgb(76, 80, 110)))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(Margin::symmetric(12, 8))
+            let bar_resp = Frame::NONE
+                .outer_margin(Margin::symmetric(2, 1))
+                .inner_margin(Margin::symmetric(13, 9))
                 .show(ui, |ui| {
-                    ui.set_min_width(total_rect.width().max(260.0) - 24.0);
+                    ui.set_min_width(total_rect.width().max(260.0) - 28.0);
 
                     // Controls row
                     ui.horizontal_wrapped(|ui| {
@@ -286,7 +280,7 @@ impl LiveBoxState {
                         ui.label(
                             RichText::new("Độ mờ:")
                                 .size(11.8)
-                                .color(Color32::from_rgb(176, 184, 212)),
+                                .color(Color32::from_rgb(186, 206, 236)),
                         );
                         ui.add(
                             Slider::new(&mut self.opacity, 0.35..=1.0)
@@ -304,12 +298,16 @@ impl LiveBoxState {
                                 .add(
                                     egui::Button::new(
                                         RichText::new("×")
-                                            .size(15.0)
-                                            .color(Color32::from_rgb(220, 226, 246))
+                                            .size(14.5)
+                                            .color(Color32::from_rgb(228, 238, 255))
                                             .strong(),
                                     )
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
+                                    .fill(Color32::from_rgba_unmultiplied(18, 30, 56, 186))
+                                    .stroke(Stroke::new(
+                                        0.95_f32,
+                                        Color32::from_rgba_unmultiplied(206, 232, 255, 78),
+                                    ))
+                                    .corner_radius(CornerRadius::same(11)),
                                 )
                                 .on_hover_text("Đóng khung phụ đề (ESC)")
                                 .clicked()
@@ -335,7 +333,7 @@ impl LiveBoxState {
                                         )
                                         .size(13.5)
                                         .italics()
-                                        .color(Color32::from_rgb(160, 170, 200)),
+                                        .color(Color32::from_rgb(172, 190, 222)),
                                     )
                                     .wrap(),
                                 );
@@ -345,7 +343,7 @@ impl LiveBoxState {
                                         RichText::new(&self.subtitle)
                                             .size(16.0)
                                             .strong()
-                                            .color(Color32::from_rgb(245, 248, 255)),
+                                            .color(Color32::from_rgb(245, 249, 255)),
                                     )
                                     .selectable(true)
                                     .wrap(),
@@ -353,6 +351,17 @@ impl LiveBoxState {
                             }
                         });
                 });
+
+            ui.painter().set(
+                bar_bg_slot,
+                liquid_glass_surface_shape(
+                    bar_resp.response.rect,
+                    16.0,
+                    &dark_glass,
+                    bar_alpha,
+                    false,
+                ),
+            );
         });
 
         actions
@@ -406,8 +415,24 @@ fn draw_overlay_tag(
     fg: Color32,
 ) {
     let galley = painter.layout_no_wrap(text.to_string(), font, fg);
-    let pad = Vec2::new(8.0, 4.0);
+    let pad = Vec2::new(9.0, 4.5);
     let rect = align.anchor_size(anchor, galley.size() + pad * 2.0);
-    painter.rect_filled(rect, CornerRadius::same(8), bg);
+    let cr = CornerRadius::same(11);
+    painter.rect_filled(rect, cr, bg);
+    painter.rect_stroke(
+        rect,
+        cr,
+        Stroke::new(0.95_f32, Color32::from_rgba_unmultiplied(220, 238, 255, 92)),
+        StrokeKind::Inside,
+    );
+    if rect.width() > 20.0 {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left() + 8.0, rect.top() + 1.0),
+                Pos2::new(rect.right() - 8.0, rect.top() + 1.0),
+            ],
+            Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 130)),
+        );
+    }
     painter.galley(rect.min + pad, galley, fg);
 }

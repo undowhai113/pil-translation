@@ -17,9 +17,9 @@ use crate::config::{effective_azure_key, ConfigManager};
 use crate::models::{AppConfig, HistoryItem, OcrResult, ScreenRect, TranslationResult};
 use crate::ocr::{images_changed, OcrManager};
 use crate::platform::{
-    read_clipboard_image, read_clipboard_text, scale_rect_to_logical, scale_rect_to_physical,
-    write_clipboard_text, GlobalHotkeyManager, HotkeyEvent, ScreenCapture, TrayAction,
-    TrayController,
+    launch_native_win32_snip, read_clipboard_image, read_clipboard_text, scale_rect_to_logical,
+    scale_rect_to_physical, supports_native_win32_snip, write_clipboard_text, GlobalHotkeyManager,
+    HotkeyEvent, NativeSnipOutcome, ScreenCapture, TrayAction, TrayController,
 };
 use crate::storage::HistoryStore;
 use crate::translators::TranslationManager;
@@ -71,6 +71,11 @@ pub enum AppAsyncMsg {
         history_id: Option<i64>,
         capture_rect: Option<ScreenRect>,
         auto_inplace: bool,
+    },
+    NativeSnipFinished {
+        outcome: NativeSnipOutcome,
+        scale: f32,
+        ctx: Option<Context>,
     },
     LiveBoxTranslated {
         generation: u64,
@@ -474,7 +479,11 @@ impl PiliApp {
         }
     }
 
-    /// Starts a flash-free transparent live-desktop Snip-to-Translate overlay (zero screen freeze!).
+    /// Starts a flash-free, zero-black-screen Liquid Glass live-desktop Snip-to-Translate overlay.
+    ///
+    /// - **Windows**: launches a native Win32 `UpdateLayeredWindow(ULW_ALPHA)` per-pixel alpha
+    ///   overlay (completely immune to OpenGL fullscreen DirectFlip black-screen driver bugs!).
+    /// - **Linux / macOS**: launches the transparent `egui` live-desktop overlay.
     pub fn trigger_snip(&mut self, ctx: Option<&Context>) {
         self.bubble.dismiss_if_unpinned();
         self.inplace.hide();
@@ -484,6 +493,26 @@ impl PiliApp {
             .map(|c| c.pixels_per_point())
             .filter(|s| *s > 0.5 && s.is_finite())
             .unwrap_or_else(ScreenCapture::primary_scale_factor);
+
+        if supports_native_win32_snip() {
+            let tx = self.async_tx.clone();
+            let ctx_clone = ctx.cloned();
+            let ctx_for_msg = ctx.cloned();
+            let launched = launch_native_win32_snip(move |outcome| {
+                let _ = tx.send(AppAsyncMsg::NativeSnipFinished {
+                    outcome,
+                    scale,
+                    ctx: ctx_for_msg,
+                });
+                if let Some(c) = ctx_clone {
+                    c.request_repaint();
+                }
+            });
+            if launched {
+                return;
+            }
+        }
+
         let phys_virtual = ScreenCapture::virtual_screen_rect();
         let logical_rect = if phys_virtual.width > 0 && phys_virtual.height > 0 {
             scale_rect_to_logical(phys_virtual, scale)
@@ -678,6 +707,20 @@ impl PiliApp {
                         self.bubble.show_error(err_msg, "");
                     }
                 }
+                AppAsyncMsg::NativeSnipFinished {
+                    outcome,
+                    scale,
+                    ctx,
+                } => match outcome {
+                    NativeSnipOutcome::Captured { image, phys_rect } => {
+                        let logical_rect = scale_rect_to_logical(phys_rect, scale);
+                        self.translate_image_async(image, Some(logical_rect), ctx);
+                    }
+                    NativeSnipOutcome::Cancelled => {}
+                    NativeSnipOutcome::Error(err) => {
+                        self.pet.show_toast(err, 3.2);
+                    }
+                },
                 AppAsyncMsg::LiveBoxTranslated {
                     generation,
                     source,

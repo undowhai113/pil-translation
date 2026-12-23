@@ -15,8 +15,8 @@ use crate::models::{
     AppConfig, HistoryItem, PetState, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION,
 };
 use crate::ui::theme::{
-    azure_button, card_frame, language_label, pill_badge, primary_button, short_lang_tag,
-    subcard_frame, ThemePalette,
+    azure_button, decorate_liquid_glass_rect, language_label, liquid_glass_surface_shape,
+    pill_badge, primary_button, short_lang_tag, subcard_frame, ThemePalette,
 };
 
 const LANG_OPTIONS: &[&str] = &["vi", "en", "ja", "ko", "zh-Hans", "fr", "de", "es"];
@@ -163,110 +163,130 @@ impl SettingsDialogState {
             return actions;
         }
 
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(580.0);
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let card_resp = Frame::NONE
+            .outer_margin(Margin::same(3))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(580.0);
 
-            // Header + Close
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("⚙ Cài đặt Pili Translator")
-                        .size(18.0)
-                        .strong()
-                        .color(palette.text_primary),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("×").size(16.0).strong())
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        )
-                        .clicked()
-                    {
-                        self.open = false;
-                        actions.push(SettingsAction::Close);
+                // Header + Close
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("⚙ Cài đặt Pili Translator")
+                            .size(18.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let close_bg = if palette.is_dark {
+                            Color32::from_rgba_unmultiplied(18, 30, 56, 186)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+                        };
+                        let close_rim = if palette.is_dark {
+                            Color32::from_rgba_unmultiplied(206, 232, 255, 78)
+                        } else {
+                            palette.border
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("×").size(15.0).strong())
+                                    .fill(close_bg)
+                                    .stroke(Stroke::new(0.9_f32, close_rim))
+                                    .corner_radius(CornerRadius::same(11)),
+                            )
+                            .clicked()
+                        {
+                            self.open = false;
+                            actions.push(SettingsAction::Close);
+                        }
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // 3 Clean Liquid Glass Segmented Tabs
+                ui.horizontal_wrapped(|ui| {
+                    tab_button(
+                        ui,
+                        palette,
+                        &mut self.active_tab,
+                        SettingsTab::General,
+                        "🌐 Chung & Ngôn ngữ",
+                    );
+                    tab_button(
+                        ui,
+                        palette,
+                        &mut self.active_tab,
+                        SettingsTab::EnginesAndOcr,
+                        "⚡ Engine, Azure F0 & OCR",
+                    );
+                    tab_button(
+                        ui,
+                        palette,
+                        &mut self.active_tab,
+                        SettingsTab::Pet,
+                        "🐱 Con Pet",
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                let scroll_max_h = (ui.available_height() - 56.0).max(260.0);
+                ScrollArea::vertical()
+                    .id_salt("pili_settings_scroll")
+                    .max_height(scroll_max_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        Frame::NONE
+                            .inner_margin(Margin {
+                                left: 0,
+                                right: 12,
+                                top: 0,
+                                bottom: 2,
+                            })
+                            .show(ui, |ui| match self.active_tab {
+                                SettingsTab::General => self.render_general_tab(ui, palette),
+                                SettingsTab::EnginesAndOcr => {
+                                    self.render_engines_tab(ui, palette, &mut actions);
+                                }
+                                SettingsTab::Pet => self.render_pet_tab(ctx, ui, palette),
+                            });
+                    });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Footer buttons
+                ui.horizontal(|ui| {
+                    if ui.button("Khôi phục mặc định").clicked() {
+                        let preserved_key = self.draft.azure_translator_key.clone();
+                        self.draft = AppConfig::default();
+                        self.draft.azure_translator_key = preserved_key;
+                        self.sync_preview_sprites();
                     }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.add(primary_button(palette, "✔ Lưu cài đặt")).clicked() {
+                            actions.push(SettingsAction::Save(self.draft.clone()));
+                            self.open = false;
+                        }
+                        if ui.button("Hủy").clicked() {
+                            self.open = false;
+                            actions.push(SettingsAction::Close);
+                        }
+                    });
                 });
             });
 
-            ui.add_space(8.0);
-
-            // 3 Clean Segmented Tabs
-            ui.horizontal_wrapped(|ui| {
-                tab_button(
-                    ui,
-                    palette,
-                    &mut self.active_tab,
-                    SettingsTab::General,
-                    "🌐 Chung & Ngôn ngữ",
-                );
-                tab_button(
-                    ui,
-                    palette,
-                    &mut self.active_tab,
-                    SettingsTab::EnginesAndOcr,
-                    "⚡ Engine, Azure F0 & OCR",
-                );
-                tab_button(
-                    ui,
-                    palette,
-                    &mut self.active_tab,
-                    SettingsTab::Pet,
-                    "🐱 Con Pet",
-                );
-            });
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            let scroll_max_h = (ui.available_height() - 56.0).max(260.0);
-            ScrollArea::vertical()
-                .id_salt("pili_settings_scroll")
-                .max_height(scroll_max_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    Frame::NONE
-                        .inner_margin(Margin {
-                            left: 0,
-                            right: 12,
-                            top: 0,
-                            bottom: 2,
-                        })
-                        .show(ui, |ui| match self.active_tab {
-                            SettingsTab::General => self.render_general_tab(ui, palette),
-                            SettingsTab::EnginesAndOcr => {
-                                self.render_engines_tab(ui, palette, &mut actions);
-                            }
-                            SettingsTab::Pet => self.render_pet_tab(ctx, ui, palette),
-                        });
-                });
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(8.0);
-
-            // Footer buttons
-            ui.horizontal(|ui| {
-                if ui.button("Khôi phục mặc định").clicked() {
-                    let preserved_key = self.draft.azure_translator_key.clone();
-                    self.draft = AppConfig::default();
-                    self.draft.azure_translator_key = preserved_key;
-                    self.sync_preview_sprites();
-                }
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(primary_button(palette, "✔ Lưu cài đặt")).clicked() {
-                        actions.push(SettingsAction::Save(self.draft.clone()));
-                        self.open = false;
-                    }
-                    if ui.button("Hủy").clicked() {
-                        self.open = false;
-                        actions.push(SettingsAction::Close);
-                    }
-                });
-            });
-        });
+        ui.painter().set(
+            bg_slot,
+            liquid_glass_surface_shape(card_resp.response.rect, 18.0, palette, 1.0, false),
+        );
 
         actions
     }
@@ -321,12 +341,12 @@ impl SettingsDialogState {
                         ui.selectable_value(
                             &mut self.draft.theme,
                             "dark".to_string(),
-                            "Tối (Catppuccin Dark)",
+                            "Tối (Liquid Glass Dark)",
                         );
                         ui.selectable_value(
                             &mut self.draft.theme,
                             "light".to_string(),
-                            "Sáng (Crisp Light)",
+                            "Sáng (Liquid Glass Light)",
                         );
                     });
                     ui.end_row();
@@ -407,12 +427,22 @@ impl SettingsDialogState {
         palette: &ThemePalette,
         actions: &mut Vec<SettingsAction>,
     ) {
-        // 1. Highlighted Microsoft Azure Translator Free F0 card!
-        Frame::NONE
-            .fill(palette.azure_bg_soft)
-            .stroke(Stroke::new(1.5_f32, palette.azure_blue))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(Margin::same(12))
+        // 1. Highlighted Microsoft Azure Translator Free F0 Liquid Glass card!
+        let azure_fill = if palette.is_dark {
+            Color32::from_rgba_unmultiplied(24, 72, 126, 128)
+        } else {
+            Color32::from_rgba_unmultiplied(226, 244, 255, 224)
+        };
+        let azure_rim = if palette.is_dark {
+            Color32::from_rgba_unmultiplied(120, 214, 255, 165)
+        } else {
+            palette.azure_blue
+        };
+        let azure_resp = Frame::NONE
+            .fill(azure_fill)
+            .stroke(Stroke::new(1.3_f32, azure_rim))
+            .corner_radius(CornerRadius::same(15))
+            .inner_margin(Margin::same(13))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
 
@@ -584,6 +614,7 @@ impl SettingsDialogState {
                     }
                 });
             });
+        decorate_liquid_glass_rect(ui.painter(), azure_resp.response.rect, 15.0, palette, 0.95);
 
         ui.add_space(10.0);
 
@@ -923,32 +954,28 @@ impl SettingsDialogState {
                         }
                         ui.add_space(8.0);
 
-                        let preview_bg = if palette.is_dark {
-                            Color32::from_rgb(15, 20, 36)
-                        } else {
-                            Color32::from_rgb(232, 236, 248)
-                        };
-                        Frame::NONE
-                            .fill(preview_bg)
-                            .stroke(Stroke::new(1.2_f32, palette.border))
-                            .corner_radius(CornerRadius::same(16))
+                        let pedestal_slot = ui.painter().add(egui::Shape::Noop);
+                        let pedestal_resp = Frame::NONE
                             .inner_margin(Margin::same(18))
                             .show(ui, |ui| {
                                 let tex = self.preview_texture_handle(ctx);
                                 let (rect, _) = ui.allocate_exact_size(
-                                    Vec2::splat(132.0),
+                                    Vec2::splat(134.0),
                                     egui::Sense::hover(),
                                 );
                                 if SpriteManager::is_wlop_skin(&self.draft.pet_skin) {
                                     ui.painter().circle_filled(
                                         rect.center(),
-                                        62.0,
-                                        Color32::from_rgba_unmultiplied(110, 174, 255, 42),
+                                        64.0,
+                                        Color32::from_rgba_unmultiplied(116, 198, 255, 36),
                                     );
                                     ui.painter().circle_stroke(
                                         rect.center(),
-                                        56.8,
-                                        Stroke::new(1.8_f32, palette.gold),
+                                        58.0,
+                                        Stroke::new(
+                                            1.8_f32,
+                                            Color32::from_rgba_unmultiplied(238, 248, 255, 196),
+                                        ),
                                     );
                                 }
                                 let tint = if self.preview_state == PetState::Ghost {
@@ -965,6 +992,16 @@ impl SettingsDialogState {
                                     Rect::from_center_size(rect.center(), Vec2::splat(124.0));
                                 Image::new(&tex).tint(tint).paint_at(ui, img_rect);
                             });
+                        ui.painter().set(
+                            pedestal_slot,
+                            liquid_glass_surface_shape(
+                                pedestal_resp.response.rect,
+                                18.0,
+                                palette,
+                                0.92,
+                                true,
+                            ),
+                        );
 
                         ui.add_space(8.0);
                         ui.label(
@@ -1068,17 +1105,25 @@ fn tab_button(
 ) {
     let selected = *active == target;
     let fill = if selected {
-        palette.accent_violet_soft
+        if palette.is_dark {
+            Color32::from_rgba_unmultiplied(64, 152, 255, 232)
+        } else {
+            Color32::from_rgb(24, 126, 246)
+        }
+    } else if palette.is_dark {
+        Color32::from_rgba_unmultiplied(18, 30, 56, 188)
     } else {
-        palette.bg_elevated
+        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
     };
     let fg = if selected {
-        palette.accent_violet
+        Color32::WHITE
     } else {
-        palette.text_secondary
+        palette.text_primary
     };
     let stroke = if selected {
-        Stroke::new(1.3_f32, palette.accent_violet)
+        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 145))
+    } else if palette.is_dark {
+        Stroke::new(0.95_f32, Color32::from_rgba_unmultiplied(206, 232, 255, 76))
     } else {
         Stroke::new(1.0_f32, palette.border)
     };
@@ -1087,7 +1132,7 @@ fn tab_button(
             egui::Button::new(RichText::new(label).color(fg).strong().size(13.0))
                 .fill(fill)
                 .stroke(stroke)
-                .corner_radius(CornerRadius::same(9)),
+                .corner_radius(CornerRadius::same(13)),
         )
         .clicked()
     {
@@ -1220,8 +1265,12 @@ impl HistoryDialogState {
 
         let filtered = self.filtered_items(items);
 
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(560.0);
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let card_resp = Frame::NONE
+            .outer_margin(Margin::same(3))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(560.0);
 
             // Title row
             ui.horizontal(|ui| {
@@ -1496,6 +1545,11 @@ impl HistoryDialogState {
                 });
         });
 
+        ui.painter().set(
+            bg_slot,
+            liquid_glass_surface_shape(card_resp.response.rect, 18.0, palette, 1.0, false),
+        );
+
         actions
     }
 }
@@ -1591,110 +1645,124 @@ impl QuickInputState {
             ctx.input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter))
                 || ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
 
-        card_frame(palette).show(ui, |ui| {
-            ui.set_min_width(440.0);
+        let bg_slot = ui.painter().add(egui::Shape::Noop);
+        let card_resp = Frame::NONE
+            .outer_margin(Margin::same(3))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(440.0);
 
-            // Header with language picker + swap + close
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("⌨ Nhập nhanh")
-                        .size(16.0)
-                        .strong()
-                        .color(palette.text_primary),
-                );
+                // Header with language picker + swap + close
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("⌨ Nhập nhanh")
+                            .size(16.0)
+                            .strong()
+                            .color(palette.text_primary),
+                    );
 
-                ComboBox::from_id_salt("pili_quick_src")
-                    .width(126.0)
-                    .selected_text(language_label(&self.source_lang))
-                    .show_ui(ui, |ui| {
-                        for &code in QUICK_SOURCE_OPTIONS {
-                            ui.selectable_value(
-                                &mut self.source_lang,
-                                code.to_string(),
-                                language_label(code),
-                            );
-                        }
-                    });
+                    ComboBox::from_id_salt("pili_quick_src")
+                        .width(126.0)
+                        .selected_text(language_label(&self.source_lang))
+                        .show_ui(ui, |ui| {
+                            for &code in QUICK_SOURCE_OPTIONS {
+                                ui.selectable_value(
+                                    &mut self.source_lang,
+                                    code.to_string(),
+                                    language_label(code),
+                                );
+                            }
+                        });
 
-                if ui
-                    .button("⇄")
-                    .on_hover_text("Đảo ngôn ngữ nguồn / đích")
-                    .clicked()
-                {
-                    self.swap_languages();
-                }
-
-                ComboBox::from_id_salt("pili_quick_tgt")
-                    .width(126.0)
-                    .selected_text(language_label(&self.target_lang))
-                    .show_ui(ui, |ui| {
-                        for &code in LANG_OPTIONS {
-                            ui.selectable_value(
-                                &mut self.target_lang,
-                                code.to_string(),
-                                language_label(code),
-                            );
-                        }
-                    });
-
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(
-                            egui::Button::new(RichText::new("×").size(15.0).strong())
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::NONE),
-                        )
+                        .button("⇄")
+                        .on_hover_text("Đảo ngôn ngữ nguồn / đích")
                         .clicked()
                     {
-                        self.open = false;
-                        actions.push(QuickInputAction::Close);
+                        self.swap_languages();
                     }
+
+                    ComboBox::from_id_salt("pili_quick_tgt")
+                        .width(126.0)
+                        .selected_text(language_label(&self.target_lang))
+                        .show_ui(ui, |ui| {
+                            for &code in LANG_OPTIONS {
+                                ui.selectable_value(
+                                    &mut self.target_lang,
+                                    code.to_string(),
+                                    language_label(code),
+                                );
+                            }
+                        });
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("×").size(15.0).strong())
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(Stroke::NONE),
+                            )
+                            .clicked()
+                        {
+                            self.open = false;
+                            actions.push(QuickInputAction::Close);
+                        }
+                    });
                 });
-            });
 
-            ui.add_space(8.0);
+                ui.add_space(8.0);
 
-            let edit_resp = ui.add(
-                TextEdit::multiline(&mut self.text)
-                    .desired_rows(4)
-                    .desired_width(ui.available_width())
-                    .hint_text("Nhập hoặc dán văn bản tiếng Anh / Việt... (Ctrl+Enter để dịch ngay)"),
-            );
-            if self.focus_requested {
-                edit_resp.request_focus();
-                self.focus_requested = false;
-            }
-
-            ui.add_space(8.0);
-
-            let trimmed = self.text.trim().to_string();
-            let can_submit = !trimmed.is_empty();
-
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{} ký tự", self.text.chars().count()))
-                        .size(11.8)
-                        .color(palette.text_muted),
+                let edit_resp = ui.add(
+                    TextEdit::multiline(&mut self.text)
+                        .desired_rows(4)
+                        .desired_width(ui.available_width())
+                        .hint_text(
+                            "Nhập hoặc dán văn bản tiếng Anh / Việt... (Ctrl+Enter để dịch ngay)",
+                        ),
                 );
-                if ui.add_enabled(can_submit, egui::Button::new("Xóa")).clicked() {
-                    self.text.clear();
+                if self.focus_requested {
+                    edit_resp.request_focus();
+                    self.focus_requested = false;
                 }
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let submit_clicked = ui
-                        .add_enabled(can_submit, primary_button(palette, "⚡ Dịch ngay (Ctrl+Enter)"))
-                        .clicked();
-                    if can_submit && (submit_clicked || ctrl_enter) {
-                        actions.push(QuickInputAction::Translate {
-                            text: trimmed,
-                            source_lang: self.source_lang.clone(),
-                            target_lang: self.target_lang.clone(),
-                        });
-                        self.open = false;
+                ui.add_space(8.0);
+
+                let trimmed = self.text.trim().to_string();
+                let can_submit = !trimmed.is_empty();
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{} ký tự", self.text.chars().count()))
+                            .size(11.8)
+                            .color(palette.text_muted),
+                    );
+                    if ui.add_enabled(can_submit, egui::Button::new("Xóa")).clicked() {
+                        self.text.clear();
                     }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let submit_clicked = ui
+                            .add_enabled(
+                                can_submit,
+                                primary_button(palette, "⚡ Dịch ngay (Ctrl+Enter)"),
+                            )
+                            .clicked();
+                        if can_submit && (submit_clicked || ctrl_enter) {
+                            actions.push(QuickInputAction::Translate {
+                                text: trimmed,
+                                source_lang: self.source_lang.clone(),
+                                target_lang: self.target_lang.clone(),
+                            });
+                            self.open = false;
+                        }
+                    });
                 });
             });
-        });
+
+        ui.painter().set(
+            bg_slot,
+            liquid_glass_surface_shape(card_resp.response.rect, 18.0, palette, 1.0, false),
+        );
 
         actions
     }

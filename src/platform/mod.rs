@@ -4,6 +4,7 @@
 pub mod capture;
 pub mod hotkeys;
 pub mod tray;
+pub mod win32_snip;
 
 pub use capture::{
     enable_windows_dpi_awareness, sanitize_scale_factor, scale_rect_to_logical,
@@ -14,3 +15,7 @@ pub use hotkeys::{
     ClipboardError, DoubleCopyDetector, GlobalHotkeyManager, HotkeyEvent,
 };
 pub use tray::{acquire_single_instance_guard, SingleInstanceGuard, TrayAction, TrayController};
+pub use win32_snip::{
+    launch_native_win32_snip, render_liquid_glass_snip_frame, supports_native_win32_snip,
+    NativeSnipOutcome,
+};

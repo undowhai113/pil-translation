@@ -14,8 +14,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use egui::{
-    vec2, CentralPanel, Color32, Context, Event, Frame, Margin, Pos2, Rect, UserData, Vec2,
-    ViewportBuilder, ViewportCommand,
+    vec2, CentralPanel, Color32, ColorImage, Context, Event, Frame, Image, Margin, Pos2, Rect,
+    TextureHandle, TextureOptions, UserData, Vec2, ViewportBuilder, ViewportCommand,
 };
 use image::{DynamicImage, RgbaImage};
 use serde_json::json;
@@ -29,6 +29,7 @@ use pili_translator::models::{
     AppConfig, DictionaryEntry, DictionaryMeaning, PetState, ScreenRect, TranslationResult,
 };
 use pili_translator::ocr::OcrManager;
+use pili_translator::platform::win32_snip::render_liquid_glass_snip_frame;
 use pili_translator::platform::{
     acquire_single_instance_guard, enable_windows_dpi_awareness, ScreenCapture,
 };
@@ -309,6 +310,7 @@ fn has_graphical_display() -> bool {
 
 #[derive(Debug, Clone, Copy)]
 enum PreviewSceneKind {
+    Win32LiquidSnip,
     PetWlopDock,
     DockedSnipPopover,
     ResultBubble,
@@ -326,22 +328,28 @@ struct PreviewSceneSpec {
 
 const PREVIEW_SCENES: &[PreviewSceneSpec] = &[
     PreviewSceneSpec {
+        kind: PreviewSceneKind::Win32LiquidSnip,
+        filename: "ui_win32_liquid_snip.png",
+        width: 680.0,
+        height: 400.0,
+    },
+    PreviewSceneSpec {
         kind: PreviewSceneKind::PetWlopDock,
         filename: "ui_pet_wlop_dock.png",
-        width: 390.0,
-        height: 240.0,
+        width: 410.0,
+        height: 245.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::DockedSnipPopover,
         filename: "ui_docked_snip_popover.png",
         width: 560.0,
-        height: 310.0,
+        height: 320.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::ResultBubble,
         filename: "ui_result_bubble.png",
         width: 540.0,
-        height: 460.0,
+        height: 470.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::SettingsPetGallery,
@@ -370,6 +378,7 @@ struct PreviewRendererApp {
     screenshot_requested: bool,
     fonts_configured: bool,
     palette: ThemePalette,
+    win32_snip_texture: Option<TextureHandle>,
     pet_preview: PetController,
     compact_bubble: ResultBubbleState,
     bubble: ResultBubbleState,
@@ -525,6 +534,7 @@ impl PreviewRendererApp {
             screenshot_requested: false,
             fonts_configured: false,
             palette: ThemePalette::for_theme("dark"),
+            win32_snip_texture: None,
             pet_preview,
             compact_bubble,
             bubble,
@@ -533,6 +543,31 @@ impl PreviewRendererApp {
             settings_azure,
             saved_paths: Vec::new(),
         }
+    }
+
+    fn ensure_win32_snip_texture(&mut self, ctx: &Context, w: usize, h: usize) -> TextureHandle {
+        if let Some(tex) = &self.win32_snip_texture {
+            return tex.clone();
+        }
+        let mut bgra = vec![0u32; w * h];
+        render_liquid_glass_snip_frame(
+            &mut bgra,
+            w,
+            h,
+            Some((64, 146, 588, 224)),
+            (w / 2) as i32,
+            18,
+            1.0,
+        );
+        let mut premul_rgba = Vec::with_capacity(w * h * 4);
+        for px in bgra {
+            let [b, g, r, a] = px.to_le_bytes();
+            premul_rgba.extend_from_slice(&[r, g, b, a]);
+        }
+        let img = ColorImage::from_rgba_premultiplied([w, h], &premul_rgba);
+        let tex = ctx.load_texture("pili_preview_win32_snip", img, TextureOptions::LINEAR);
+        self.win32_snip_texture = Some(tex.clone());
+        tex
     }
 
     fn save_color_image_cropped(
@@ -627,13 +662,102 @@ impl eframe::App for PreviewRendererApp {
                 child.set_clip_rect(target_rect);
 
                 match scene.kind {
-                    PreviewSceneKind::PetWlopDock => {
+                    PreviewSceneKind::Win32LiquidSnip => {
+                        // Simulated bright desktop browser article underneath the native Win32
+                        // UpdateLayeredWindow(ULW_ALPHA) Liquid Glass snip overlay — proving zero
+                        // black screen, airy translucent veil, and crystal-clear live cutout lens!
                         let painter = child.painter();
                         painter.rect_filled(
                             target_rect,
-                            egui::CornerRadius::same(14),
-                            Color32::from_rgb(20, 26, 44),
+                            egui::CornerRadius::same(12),
+                            Color32::from_rgb(245, 248, 255),
                         );
+                        // Browser title chrome
+                        let chrome = Rect::from_min_size(
+                            target_rect.min,
+                            Vec2::new(target_rect.width(), 38.0),
+                        );
+                        painter.rect_filled(
+                            chrome,
+                            egui::CornerRadius {
+                                nw: 12,
+                                ne: 12,
+                                sw: 0,
+                                se: 0,
+                            },
+                            Color32::from_rgb(228, 236, 248),
+                        );
+                        painter.text(
+                            Pos2::new(target_rect.left() + 18.0, target_rect.top() + 19.0),
+                            egui::Align2::LEFT_CENTER,
+                            "● ● ●   docs.microsoft.com/en-us/azure/ai-services/translator",
+                            egui::FontId::proportional(12.5),
+                            Color32::from_rgb(70, 88, 118),
+                        );
+                        // Article heading & body lines
+                        painter.text(
+                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 88.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Azure AI Translator — Instant Neural Translation",
+                            egui::FontId::proportional(20.0),
+                            Color32::from_rgb(18, 30, 54),
+                        );
+                        painter.text(
+                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 122.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Build fast, accurate multilingual desktop workflows with zero lag.",
+                            egui::FontId::proportional(13.5),
+                            Color32::from_rgb(82, 98, 128),
+                        );
+                        // Highlighted article card inside the cutout region (64..588, 146..224)
+                        let quote_rect = Rect::from_min_max(
+                            Pos2::new(target_rect.left() + 72.0, target_rect.top() + 154.0),
+                            Pos2::new(target_rect.left() + 580.0, target_rect.top() + 216.0),
+                        );
+                        painter.rect_filled(
+                            quote_rect,
+                            egui::CornerRadius::same(8),
+                            Color32::from_rgb(232, 242, 255),
+                        );
+                        painter.text(
+                            Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 20.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Fluid desktop companion with instant flash-free screen translation.",
+                            egui::FontId::proportional(14.5),
+                            Color32::from_rgb(14, 34, 68),
+                        );
+                        painter.text(
+                            Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 44.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Native Win32 UpdateLayeredWindow keeps the live desktop 100% visible.",
+                            egui::FontId::proportional(13.5),
+                            Color32::from_rgb(42, 72, 116),
+                        );
+                        painter.text(
+                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 278.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Free F0 tier includes 2,000,000 characters per month across 100+ languages.",
+                            egui::FontId::proportional(13.5),
+                            Color32::from_rgb(72, 86, 114),
+                        );
+                        painter.text(
+                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 308.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Supports automatic language detection, bilingual dictionary IPA & instant TTS.",
+                            egui::FontId::proportional(13.5),
+                            Color32::from_rgb(72, 86, 114),
+                        );
+
+                        // Composite exact premultiplied-BGRA output from `render_liquid_glass_snip_frame`
+                        let snip_tex = self.ensure_win32_snip_texture(
+                            ctx,
+                            scene.width as usize,
+                            scene.height as usize,
+                        );
+                        Image::new(&snip_tex).paint_at(&child, target_rect);
+                    }
+                    PreviewSceneKind::PetWlopDock => {
+                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
                         let fake_screen = ScreenRect {
                             x: 0,
                             y: 0,
@@ -644,38 +768,37 @@ impl eframe::App for PreviewRendererApp {
                         let _ = self.pet_preview.render(ctx, &mut child, fake_screen);
                     }
                     PreviewSceneKind::DockedSnipPopover => {
-                        // Simulated webpage text selected on top + compact popover docked directly underneath!
+                        // Simulated webpage text selected on top + Liquid Glass popover docked directly underneath!
+                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
                         let painter = child.painter();
-                        painter.rect_filled(
-                            target_rect,
-                            egui::CornerRadius::same(14),
-                            Color32::from_rgb(24, 30, 48),
-                        );
                         let sel_rect = Rect::from_min_size(
                             Pos2::new(target_rect.left() + 20.0, target_rect.top() + 18.0),
-                            Vec2::new(500.0, 52.0),
+                            Vec2::new(516.0, 52.0),
                         );
                         painter.rect_filled(
                             sel_rect,
-                            egui::CornerRadius::same(6),
-                            Color32::from_rgb(32, 40, 64),
+                            egui::CornerRadius::same(10),
+                            Color32::from_rgba_unmultiplied(242, 248, 255, 22),
                         );
                         painter.rect_stroke(
                             sel_rect,
-                            egui::CornerRadius::same(6),
-                            egui::Stroke::new(1.3_f32, Color32::from_rgb(252, 218, 122)),
+                            egui::CornerRadius::same(10),
+                            egui::Stroke::new(
+                                1.4_f32,
+                                Color32::from_rgba_unmultiplied(150, 224, 255, 210),
+                            ),
                             egui::StrokeKind::Outside,
                         );
                         painter.text(
-                            Pos2::new(sel_rect.left() + 12.0, sel_rect.center().y),
+                            Pos2::new(sel_rect.left() + 14.0, sel_rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             "Fluid desktop companion with instant flash-free screen translation.",
                             egui::FontId::proportional(14.5),
-                            Color32::from_rgb(236, 242, 255),
+                            Color32::from_rgb(240, 246, 255),
                         );
                         let bubble_rect = Rect::from_min_size(
                             Pos2::new(sel_rect.left(), sel_rect.bottom() + 10.0),
-                            Vec2::new(500.0, 210.0),
+                            Vec2::new(516.0, 220.0),
                         );
                         let mut b_ui = child.new_child(
                             egui::UiBuilder::new()
@@ -685,6 +808,7 @@ impl eframe::App for PreviewRendererApp {
                         let _ = self.compact_bubble.render(ctx, &mut b_ui, &self.palette);
                     }
                     PreviewSceneKind::ResultBubble => {
+                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
                         let _ = self.bubble.render(ctx, &mut child, &self.palette);
                     }
                     PreviewSceneKind::SettingsPetGallery => {
@@ -694,18 +818,14 @@ impl eframe::App for PreviewRendererApp {
                         let _ = self.settings_azure.render(ctx, &mut child, &self.palette);
                     }
                     PreviewSceneKind::LiveSubtitleBox => {
+                        paint_aurora_wallpaper(child.painter(), target_rect, 14.0);
                         let painter = child.painter();
-                        painter.rect_filled(
-                            target_rect,
-                            egui::CornerRadius::same(10),
-                            Color32::from_rgb(28, 34, 50),
-                        );
                         painter.text(
                             Pos2::new(target_rect.center().x, target_rect.top() + 86.0),
                             egui::Align2::CENTER_CENTER,
                             "Simulated Video / Game Subtitle Area",
                             egui::FontId::proportional(15.0),
-                            Color32::from_rgba_unmultiplied(210, 220, 245, 130),
+                            Color32::from_rgba_unmultiplied(226, 238, 255, 165),
                         );
                         let _ = self.live_box.render(ctx, &mut child, &self.palette);
                     }
@@ -729,6 +849,66 @@ impl eframe::App for PreviewRendererApp {
 
         ctx.request_repaint();
     }
+}
+
+/// Paints a silky smooth vertex-interpolated deep-sapphire aurora wallpaper backdrop for UI
+/// preview scenes (zero concentric rings!) so Liquid Glass translucency and specular rims pop.
+fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
+    let cr = egui::CornerRadius::same(radius.round() as u8);
+    painter.rect_filled(rect, cr, Color32::from_rgb(10, 18, 38));
+
+    let clipped = painter.with_clip_rect(rect);
+    let cols = 16usize;
+    let rows = 10usize;
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.vertices.reserve((cols + 1) * (rows + 1));
+
+    for ry in 0..=rows {
+        let v = ry as f32 / rows as f32;
+        let y = rect.top() + rect.height() * v;
+        for rx in 0..=cols {
+            let u = rx as f32 / cols as f32;
+            let x = rect.left() + rect.width() * u;
+
+            // Smooth Gaussian aurora lobes (deep sapphire, luminous aqua, midnight indigo)
+            let d1 = ((u - 0.18).powi(2) * 2.2 + (v - 0.22).powi(2) * 2.4).min(10.0);
+            let lobe1 = (-d1 * 2.2).exp();
+
+            let d2 = ((u - 0.84).powi(2) * 2.1 + (v - 0.28).powi(2) * 2.2).min(10.0);
+            let lobe2 = (-d2 * 2.1).exp();
+
+            let d3 = ((u - 0.50).powi(2) * 2.0 + (v - 0.88).powi(2) * 2.4).min(10.0);
+            let lobe3 = (-d3 * 2.0).exp();
+
+            let r = 10.0 + lobe1 * 24.0 + lobe2 * 16.0 + lobe3 * 46.0;
+            let g = 18.0 + lobe1 * 72.0 + lobe2 * 116.0 + lobe3 * 42.0;
+            let b = 40.0 + lobe1 * 142.0 + lobe2 * 138.0 + lobe3 * 124.0;
+
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: Pos2::new(x, y),
+                uv: egui::epaint::WHITE_UV,
+                color: Color32::from_rgb(
+                    r.clamp(0.0, 255.0).round() as u8,
+                    g.clamp(0.0, 255.0).round() as u8,
+                    b.clamp(0.0, 255.0).round() as u8,
+                ),
+            });
+        }
+    }
+
+    let stride = (cols + 1) as u32;
+    for ry in 0..rows as u32 {
+        for rx in 0..cols as u32 {
+            let i00 = ry * stride + rx;
+            let i10 = i00 + 1;
+            let i01 = i00 + stride;
+            let i11 = i01 + 1;
+            mesh.add_triangle(i00, i10, i11);
+            mesh.add_triangle(i00, i11, i01);
+        }
+    }
+
+    clipped.add(egui::Shape::mesh(mesh));
 }
 
 fn render_egui_ui_previews(out_dir: &Path) -> Result<Vec<String>, String> {
