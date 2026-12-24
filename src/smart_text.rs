@@ -247,9 +247,11 @@ pub fn clean_ocr_text(text: &str) -> String {
             if is_hyphen_line_wrap(prev, &line) {
                 prev.pop(); // remove trailing '-'
                 prev.push_str(&line);
-            } else {
+            } else if should_unwrap_prose_line(prev, &line) {
                 prev.push(' ');
                 prev.push_str(&line);
+            } else {
+                merged_segments.push(format!("\n{line}"));
             }
         }
 
@@ -263,6 +265,33 @@ pub fn clean_ocr_text(text: &str) -> String {
     }
 
     processed_paragraphs.join("\n\n").trim().to_string()
+}
+
+/// Returns `true` only when `prev` + `next` is clearly a hard mid-sentence prose column wrap
+/// (long line >= 52 chars without terminal punctuation followed by a lowercase continuation).
+/// Short lines, chat messages, headings, lists, and subtitles preserve their `\n` line breaks.
+fn should_unwrap_prose_line(prev: &str, next: &str) -> bool {
+    let prev_trimmed = prev.trim_end();
+    let next_trimmed = next.trim_start();
+    if prev_trimmed.chars().count() < 52 || next_trimmed.is_empty() {
+        return false;
+    }
+    if BULLET_LINE_RE.is_match(next_trimmed) {
+        return false;
+    }
+    let Some(last_ch) = prev_trimmed.chars().last() else {
+        return false;
+    };
+    if matches!(
+        last_ch,
+        '.' | '!' | '?' | ':' | ';' | '…' | '。' | '！' | '？' | '"' | '\'' | ')' | ']' | '}'
+    ) {
+        return false;
+    }
+    next_trimmed
+        .chars()
+        .next()
+        .is_some_and(char::is_lowercase)
 }
 
 fn is_hyphen_line_wrap(prev: &str, next: &str) -> bool {

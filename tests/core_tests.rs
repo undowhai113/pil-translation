@@ -105,7 +105,7 @@ fn test_app_config_defaults_and_serde_roundtrip() {
     assert_eq!(cfg.ocr_langs, vec!["en", "vi"]);
     assert!(!cfg.show_inplace_overlay);
     assert_eq!(cfg.pet_skin, "wlop_1");
-    assert_eq!(cfg.pet_size, 96);
+    assert_eq!(cfg.pet_size, 74);
     assert!(!cfg.pet_wander);
     assert!(!cfg.pet_gravity);
     assert!(cfg.pet_pos_x.is_none());
@@ -238,7 +238,7 @@ fn test_config_manager_save_load_and_resilience() {
     let recovered = mgr.load();
     assert_eq!(recovered.theme, "light");
     assert_eq!(recovered.pet_skin, "pixel_slime");
-    assert_eq!(recovered.pet_size, 96); // fell back to default
+    assert_eq!(recovered.pet_size, 74); // fell back to compact default
     assert!(recovered.ghost_mode); // coerced "true" -> true
 }
 
@@ -253,6 +253,7 @@ fn test_legacy_v1_config_migrates_to_wlop_and_free_float() {
         &cfg_path,
         r#"{
             "pet_skin": "mochi_cat",
+            "pet_size": 96,
             "pet_wander": true,
             "pet_gravity": true,
             "azure_translator_key": "keep-my-azure-key",
@@ -262,19 +263,22 @@ fn test_legacy_v1_config_migrates_to_wlop_and_free_float() {
     .unwrap();
 
     let migrated = mgr.load();
-    assert_eq!(migrated.config_version, 2);
+    assert_eq!(migrated.config_version, 3);
     assert_eq!(migrated.pet_skin, "wlop_1");
+    assert_eq!(migrated.pet_size, 74);
     assert!(!migrated.pet_wander);
     assert!(!migrated.pet_gravity);
     assert_eq!(migrated.azure_translator_key, "keep-my-azure-key");
 
-    // Once at v2, explicitly choosing mochi_cat + gravity is preserved on reload
-    let mut custom_v2 = migrated;
-    custom_v2.pet_skin = "mochi_cat".to_string();
-    custom_v2.pet_gravity = true;
-    mgr.save(&custom_v2).unwrap();
+    // Once at current schema version, explicitly choosing mochi_cat + custom size + gravity is preserved
+    let mut custom_v3 = migrated;
+    custom_v3.pet_skin = "mochi_cat".to_string();
+    custom_v3.pet_size = 104;
+    custom_v3.pet_gravity = true;
+    mgr.save(&custom_v3).unwrap();
     let reloaded = mgr.load();
     assert_eq!(reloaded.pet_skin, "mochi_cat");
+    assert_eq!(reloaded.pet_size, 104);
     assert!(reloaded.pet_gravity);
 }
 
@@ -567,12 +571,33 @@ fn test_history_store_multithreaded_access() {
 
 #[test]
 fn test_clean_ocr_text() {
-    // Hyphenated wrap + mid-sentence line break + paragraph break + curly quotes + NBSP
-    let raw = "\u{FEFF}This is a transla-\ntion\u{00A0}of “smart”\nlines.\n\n- First item\n- Second item\ncontinued here";
+    // Hyphenated wrap + curly quotes + NBSP + intentional short line breaks preserved!
+    let raw = "\u{FEFF}This is a transla-\ntion\u{00A0}of “smart”\nSecond line stays separate.\n\n- First item\n- Second item";
     let cleaned = clean_ocr_text(raw);
     assert_eq!(
         cleaned,
-        "This is a translation of \"smart\" lines.\n\n- First item\n- Second item continued here"
+        "This is a translation of \"smart\"\nSecond line stays separate.\n\n- First item\n- Second item"
+    );
+
+    // Multi-line chat / notes / labels must NOT glue together!
+    let multiline_chat = "Hello there!\nHow are you today?\nSee you tomorrow";
+    assert_eq!(
+        clean_ocr_text(multiline_chat),
+        "Hello there!\nHow are you today?\nSee you tomorrow"
+    );
+
+    // Vietnamese casual lowercase multi-line text must preserve line breaks!
+    let vi_lines = "hôm nay trời đẹp\nđi uống cafe không\nhẹn gặp lại nhé";
+    assert_eq!(
+        clean_ocr_text(vi_lines),
+        "hôm nay trời đẹp\nđi uống cafe không\nhẹn gặp lại nhé"
+    );
+
+    // Genuine long mid-sentence prose column wrap (>= 52 chars, no terminal punct, lowercase next) unwraps cleanly
+    let wrapped_prose = "This is a genuinely long prose paragraph line that clearly wraps\nonto the next line mid-sentence.";
+    assert_eq!(
+        clean_ocr_text(wrapped_prose),
+        "This is a genuinely long prose paragraph line that clearly wraps onto the next line mid-sentence."
     );
 
     // Code block preserves indentation and line breaks

@@ -113,9 +113,9 @@ pub fn render_liquid_glass_snip_frame(
     }
     let scale = dpi_scale.clamp(1.0, 3.0);
 
-    // Subtle, airy translucent midnight-glass tint (NEVER opaque/black!)
-    let idle_veil = pack_premul_bgra(10, 16, 30, 42);
-    let focus_veil = pack_premul_bgra(8, 14, 28, 76);
+    // Subtle, airy warm-dusk veil (NEVER opaque/black!)
+    let idle_veil = pack_premul_bgra(20, 18, 30, 38);
+    let focus_veil = pack_premul_bgra(18, 16, 28, 68);
     // Alpha=2 inside cutout: invisible to the eye, 100% live screen underneath, still hit-testable!
     let clear_lens = pack_premul_bgra(255, 255, 255, 2);
 
@@ -142,10 +142,10 @@ pub fn render_liquid_glass_snip_frame(
                 row.fill(focus_veil);
             }
 
-            // Liquid Glass glowing lens frame around the selection cutout
+            // Soft sakura-pearl selection frame around the live cutout
             draw_liquid_glass_selection_frame(pixels, width, height, x0, y0, x1, y1, scale);
 
-            // Compact Liquid Glass `W × H` pill above the selection
+            // Compact frosted `W × H` pill above the selection
             let sel_w = x1 - x0;
             let sel_h = y1 - y0;
             let dim_label = format!("{sel_w} × {sel_h} px");
@@ -168,7 +168,7 @@ pub fn render_liquid_glass_snip_frame(
                 false,
             );
 
-            // Subtle Liquid Glass indicator right below the box showing where translation will dock
+            // Gentle soft-glass indicator right below the box showing where translation will dock
             let below_y = y1 as i32 + (10.0 * scale).round() as i32;
             if sel_w >= (68.0 * scale) as usize
                 && sel_h >= (18.0 * scale) as usize
@@ -194,7 +194,7 @@ pub fn render_liquid_glass_snip_frame(
         pixels[..width * height].fill(idle_veil);
     }
 
-    // Floating top Liquid Glass instruction capsule
+    // Floating top soft-frosted instruction capsule
     draw_liquid_glass_pill(
         pixels,
         width,
@@ -220,12 +220,12 @@ fn draw_liquid_glass_selection_frame(
     y1: usize,
     scale: f32,
 ) {
-    let glow_px = (3.0 * scale).round().max(2.0) as i32;
+    let glow_px = (2.0 * scale).round().max(1.0) as i32;
     let border_px = (2.0 * scale).round().max(1.0) as i32;
 
-    // 1. Soft diffuse ice-cyan Liquid Glass outer bloom
+    // 1. Subtle soft sakura-rose outer halo (calm & legible on light or dark windows)
     for d in 1..=glow_px {
-        let a = (76 - (d * 18).min(64)).max(12) as u8;
+        let a = (52 - (d * 18).min(38)).max(12) as u8;
         stroke_rect_alpha(
             pixels,
             width,
@@ -234,14 +234,14 @@ fn draw_liquid_glass_selection_frame(
             y0 as i32 - d,
             x1 as i32 + d,
             y1 as i32 + d,
-            118,
-            202,
-            255,
+            238,
+            132,
+            174,
             a,
         );
     }
 
-    // 2. Crisp frosted crystal rim (brighter top edge, cool cyan bottom edge)
+    // 2. Crisp pastel sakura-pearl border
     for d in 0..border_px {
         stroke_rect_alpha(
             pixels,
@@ -251,16 +251,16 @@ fn draw_liquid_glass_selection_frame(
             y0 as i32 - d,
             x1 as i32 + d,
             y1 as i32 + d,
-            228,
-            244,
-            255,
-            232,
+            246,
+            162,
+            196,
+            238,
         );
     }
 
-    // 3. Bright Liquid Glass specular L-shaped corner brackets
-    let arm_x = (((x1 - x0) as f32 * 0.28).clamp(8.0 * scale, 20.0 * scale)).round() as i32;
-    let arm_y = (((y1 - y0) as f32 * 0.28).clamp(8.0 * scale, 20.0 * scale)).round() as i32;
+    // 3. Clean warm-pearl L-shaped corner brackets
+    let arm_x = (((x1 - x0) as f32 * 0.24).clamp(8.0 * scale, 18.0 * scale)).round() as i32;
+    let arm_y = (((y1 - y0) as f32 * 0.24).clamp(8.0 * scale, 18.0 * scale)).round() as i32;
     let thick = (3.0 * scale).round().max(2.0) as i32;
 
     let bx0 = x0 as i32 - 1;
@@ -269,17 +269,17 @@ fn draw_liquid_glass_selection_frame(
     let by1 = y1 as i32 + 1;
 
     // Top-left
-    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + arm_x, by0 + thick, 255, 255, 255, 250);
-    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + thick, by0 + arm_y, 255, 255, 255, 250);
+    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + arm_x, by0 + thick, 234, 114, 158, 250);
+    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + thick, by0 + arm_y, 234, 114, 158, 250);
     // Top-right
-    fill_rect_blend(pixels, width, height, bx1 - arm_x, by0, bx1, by0 + thick, 255, 255, 255, 250);
-    fill_rect_blend(pixels, width, height, bx1 - thick, by0, bx1, by0 + arm_y, 255, 255, 255, 250);
+    fill_rect_blend(pixels, width, height, bx1 - arm_x, by0, bx1, by0 + thick, 234, 114, 158, 250);
+    fill_rect_blend(pixels, width, height, bx1 - thick, by0, bx1, by0 + arm_y, 234, 114, 158, 250);
     // Bottom-left
-    fill_rect_blend(pixels, width, height, bx0, by1 - thick, bx0 + arm_x, by1, 178, 228, 255, 245);
-    fill_rect_blend(pixels, width, height, bx0, by1 - arm_y, bx0 + thick, by1, 178, 228, 255, 245);
+    fill_rect_blend(pixels, width, height, bx0, by1 - thick, bx0 + arm_x, by1, 234, 114, 158, 250);
+    fill_rect_blend(pixels, width, height, bx0, by1 - arm_y, bx0 + thick, by1, 234, 114, 158, 250);
     // Bottom-right
-    fill_rect_blend(pixels, width, height, bx1 - arm_x, by1 - thick, bx1, by1, 178, 228, 255, 245);
-    fill_rect_blend(pixels, width, height, bx1 - thick, by1 - arm_y, bx1, by1, 178, 228, 255, 245);
+    fill_rect_blend(pixels, width, height, bx1 - arm_x, by1 - thick, bx1, by1, 234, 114, 158, 250);
+    fill_rect_blend(pixels, width, height, bx1 - thick, by1 - arm_y, bx1, by1, 234, 114, 158, 250);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -337,45 +337,35 @@ fn draw_liquid_glass_pill(
 
             let idx = row_off + px as usize;
             if dist > 0.0 {
-                // Soft outer ambient glass drop glow
+                // Soft neutral ambient drop shadow
                 let glow = (1.0 - dist / 2.5).powf(1.8);
-                let ga = (glow * 54.0).round() as u8;
-                pixels[idx] = blend_premul_bgra(pixels[idx], 10, 18, 36, ga);
+                let ga = (glow * 46.0).round() as u8;
+                pixels[idx] = blend_premul_bgra(pixels[idx], 10, 8, 18, ga);
                 continue;
             }
 
             let cov = (-dist).clamp(0.0, 1.0);
-            // Frosted Liquid Glass body + subtle upper specular sheen gradient
-            let sheen = ((1.0 - norm_y * 2.1).clamp(0.0, 1.0)).powf(1.6);
-            let mut r = 18.0 + sheen * 46.0;
-            let mut g = 26.0 + sheen * 54.0;
-            let mut b = 46.0 + sheen * 64.0;
-            let mut a = 204.0;
+            // Smooth matte-velvet soft glass capsule (zero harsh white glare!)
+            let top_lift = (1.0 - norm_y).powf(1.5);
+            let mut r = 29.0 + top_lift * 10.0;
+            let mut g = 28.0 + top_lift * 9.0;
+            let mut b = 42.0 + top_lift * 13.0;
+            let mut a = 224.0;
 
-            // Crisp Fresnel specular edge highlight (bright white at top, cyan/gold caustic at bottom)
+            // Delicate hairline warm-pearl / soft-sakura border
             let edge = -dist;
-            let rim_w = 1.45 * scale;
+            let rim_w = 1.2 * scale;
             if edge < rim_w {
-                let rt = (1.0 - edge / rim_w).clamp(0.0, 1.0);
-                if norm_y < 0.45 {
-                    let top_boost = (1.0 - norm_y / 0.45) * 0.78 + 0.22;
-                    let mix = rt * top_boost;
-                    r = r * (1.0 - mix) + 255.0 * mix;
-                    g = g * (1.0 - mix) + 255.0 * mix;
-                    b = b * (1.0 - mix) + 255.0 * mix;
-                    a = (a + 44.0 * mix).min(248.0);
+                let rt = (1.0 - edge / rim_w).clamp(0.0, 1.0) * 0.34;
+                let (rr, rg, rb) = if warm_accent {
+                    (246.0, 168.0, 200.0)
                 } else {
-                    let bot_mix = rt * 0.62;
-                    let (cr, cg, cb) = if warm_accent {
-                        (252.0, 218.0, 134.0)
-                    } else {
-                        (134.0, 206.0, 255.0)
-                    };
-                    r = r * (1.0 - bot_mix) + cr * bot_mix;
-                    g = g * (1.0 - bot_mix) + cg * bot_mix;
-                    b = b * (1.0 - bot_mix) + cb * bot_mix;
-                    a = (a + 32.0 * bot_mix).min(244.0);
-                }
+                    (255.0, 246.0, 252.0)
+                };
+                r = r * (1.0 - rt) + rr * rt;
+                g = g * (1.0 - rt) + rg * rt;
+                b = b * (1.0 - rt) + rb * rt;
+                a = (a + 18.0 * rt).min(244.0);
             }
 
             let final_a = (a * cov).clamp(0.0, 255.0).round() as u8;
@@ -389,12 +379,12 @@ fn draw_liquid_glass_pill(
         }
     }
 
-    // Crisp anti-aliased Vietnamese text centered vertically inside the Liquid Glass capsule
+    // Crisp anti-aliased Vietnamese text centered vertically inside the soft glass capsule
     let text_x = (left + pad_x) as f32;
     let (tr, tg, tb) = if warm_accent {
-        (252, 244, 224)
+        (255, 224, 238)
     } else {
-        (244, 248, 255)
+        (249, 246, 253)
     };
     draw_text_premul_bgra(pixels, width, height, text_x, cy, text, font_px, tr, tg, tb);
 }
@@ -969,9 +959,9 @@ mod tests {
 
         render_liquid_glass_snip_frame(&mut buf, w, h, Some((120, 90, 440, 170)), 320, 18, 1.0);
 
-        // Outside selection must be translucent dim (alpha ~ 76, never opaque pitch black!)
+        // Outside selection must be translucent dim (alpha == 68, never opaque pitch black!)
         let corner = buf[0].to_le_bytes();
-        assert_eq!(corner[3], 76);
+        assert_eq!(corner[3], 68);
 
         // Inside selection cutout must be crystal-clear live lens (alpha == 2)
         let center = buf[130 * w + 280].to_le_bytes();

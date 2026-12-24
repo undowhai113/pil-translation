@@ -37,7 +37,7 @@ use pili_translator::storage::HistoryStore;
 use pili_translator::translators::TranslationManager;
 use pili_translator::tts::TtsEngine;
 use pili_translator::ui::{
-    apply_theme, configure_fonts, LiveBoxState, PetController, ResultBubbleState,
+    apply_theme, configure_fonts, LiveBoxState, PetController, QuickInputState, ResultBubbleState,
     SettingsDialogState, SettingsTab, ThemePalette,
 };
 
@@ -312,6 +312,7 @@ fn has_graphical_display() -> bool {
 enum PreviewSceneKind {
     Win32LiquidSnip,
     PetWlopDock,
+    QuickLookupViEn,
     DockedSnipPopover,
     ResultBubble,
     SettingsPetGallery,
@@ -336,14 +337,20 @@ const PREVIEW_SCENES: &[PreviewSceneSpec] = &[
     PreviewSceneSpec {
         kind: PreviewSceneKind::PetWlopDock,
         filename: "ui_pet_wlop_dock.png",
-        width: 410.0,
-        height: 245.0,
+        width: 372.0,
+        height: 195.0,
+    },
+    PreviewSceneSpec {
+        kind: PreviewSceneKind::QuickLookupViEn,
+        filename: "ui_quick_lookup_vi_en.png",
+        width: 520.0,
+        height: 485.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::DockedSnipPopover,
         filename: "ui_docked_snip_popover.png",
         width: 560.0,
-        height: 320.0,
+        height: 345.0,
     },
     PreviewSceneSpec {
         kind: PreviewSceneKind::ResultBubble,
@@ -380,6 +387,7 @@ struct PreviewRendererApp {
     palette: ThemePalette,
     win32_snip_texture: Option<TextureHandle>,
     pet_preview: PetController,
+    quick_lookup: QuickInputState,
     compact_bubble: ResultBubbleState,
     bubble: ResultBubbleState,
     live_box: LiveBoxState,
@@ -394,15 +402,13 @@ impl PreviewRendererApp {
             azure_translator_key: "demo-azure-f0-key-2m-chars".to_string(),
             azure_translator_region: "southeastasia".to_string(),
             pet_skin: "wlop_1".to_string(),
-            pet_size: 96,
+            pet_size: 74,
             ..Default::default()
         };
 
-        // 1. WLOP Pet Medallion + Glass Quick-Action Dock preview
+        // 1. Cute Compact WLOP Pet Charm + Soft Frosted Quick-Action Pill Dock (zero giant bubble!)
         let mut pet_preview = PetController::new(&cfg);
         pet_preview.quick_bar_open = true;
-        pet_preview.show_toast("✨ WLOP • Starlight Violin", 10.0);
-        // Advance dock spring so quick dock is fully visible
         let fake_screen = ScreenRect {
             x: 0,
             y: 0,
@@ -414,12 +420,53 @@ impl PreviewRendererApp {
         }
         let mini_avatar = pet_preview.sprites().get_mini_avatar_image(44);
 
-        // 2. Compact docked-below translation popover preview (right below snipped English text!)
+        // 2. Interactive Quick Lookup (Việt → Anh) sample with inline result + alternatives!
+        let mut quick_lookup = QuickInputState::new("vi");
+        quick_lookup.open_fresh();
+        quick_lookup.text = "tận tâm".to_string();
+        quick_lookup.set_result(
+            TranslationResult {
+                source_text: "tận tâm".to_string(),
+                translated_text: "dedicated".to_string(),
+                source_lang: "vi".to_string(),
+                target_lang: "en".to_string(),
+                engine: "azure_translator".to_string(),
+                transliteration: "/ˈdɛd.ɪ.keɪ.tɪd/".to_string(),
+                dictionary: Some(DictionaryEntry {
+                    word: "dedicated".to_string(),
+                    phonetic: "/ˈdɛd.ɪ.keɪ.tɪd/".to_string(),
+                    audio_url: String::new(),
+                    meanings: vec![DictionaryMeaning {
+                        part_of_speech: "adjective".to_string(),
+                        definitions: vec![
+                            "Devoted to a task or purpose; giving a lot of time and effort."
+                                .to_string(),
+                            "Wholeheartedly committed to helping others.".to_string(),
+                        ],
+                        examples: vec![],
+                        synonyms: vec![],
+                    }],
+                }),
+                from_cache: false,
+                is_code: false,
+                duration_ms: 54.0,
+                alternatives: vec![
+                    "devoted".to_string(),
+                    "wholehearted".to_string(),
+                    "conscientious".to_string(),
+                    "committed".to_string(),
+                ],
+                error: None,
+            },
+            Some(9),
+        );
+
+        // 3. Compact docked-below translation popover preview preserving multi-line formatting!
         let compact_result = TranslationResult {
-            source_text: "Fluid desktop companion with instant flash-free screen translation."
+            source_text: "Fluid desktop companion.\nKeeps every line break clean and readable."
                 .to_string(),
             translated_text:
-                "Trợ lý màn hình mượt mà với tính năng dịch khoanh vùng tức thì không nháy sáng."
+                "Trợ lý màn hình gọn gàng, dễ thương.\nGiữ nguyên từng dòng xuống hàng rõ ràng, không dính chữ."
                     .to_string(),
             source_lang: "en".to_string(),
             target_lang: "vi".to_string(),
@@ -442,11 +489,11 @@ impl PreviewRendererApp {
                 x: 24,
                 y: 20,
                 width: 480,
-                height: 54,
+                height: 62,
             }),
         );
 
-        // 3. Rich Dictionary ResultBubble sample with Vietnamese diacritics + IPA
+        // 4. Rich Dictionary ResultBubble sample with Vietnamese diacritics + IPA
         let dict_entry = DictionaryEntry {
             word: "serendipity".to_string(),
             phonetic: "/ˌsɛr.ənˈdɪp.ɪ.ti/".to_string(),
@@ -504,7 +551,7 @@ impl PreviewRendererApp {
             }),
         );
 
-        // 4. LiveSubtitleBox sample
+        // 5. LiveSubtitleBox sample
         let mut live_box = LiveBoxState::new();
         live_box.show();
         live_box.set_subtitle(
@@ -513,12 +560,12 @@ impl PreviewRendererApp {
             "azure_translator",
         );
 
-        // 5. SettingsDialog — Pet Tab showcasing 8-portrait WLOP Avatar Gallery
+        // 6. SettingsDialog — Pet Tab showcasing 8-portrait WLOP Avatar Gallery
         let mut settings_pet = SettingsDialogState::new(&cfg);
         settings_pet.open_with(&cfg);
         settings_pet.active_tab = SettingsTab::Pet;
 
-        // 6. SettingsDialog — Azure Free F0 tab
+        // 7. SettingsDialog — Azure Free F0 tab
         let mut settings_azure = SettingsDialogState::new(&cfg);
         settings_azure.open_with(&cfg);
         settings_azure.active_tab = SettingsTab::EnginesAndOcr;
@@ -536,6 +583,7 @@ impl PreviewRendererApp {
             palette: ThemePalette::for_theme("dark"),
             win32_snip_texture: None,
             pet_preview,
+            quick_lookup,
             compact_bubble,
             bubble,
             live_box,
@@ -603,7 +651,7 @@ impl PreviewRendererApp {
 
 impl eframe::App for PreviewRendererApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [12.0 / 255.0, 16.0 / 255.0, 28.0 / 255.0, 1.0]
+        [20.0 / 255.0, 18.0 / 255.0, 28.0 / 255.0, 1.0]
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
@@ -645,7 +693,7 @@ impl eframe::App for PreviewRendererApp {
         }
 
         let scene = &PREVIEW_SCENES[self.scene_idx];
-        let backdrop = Color32::from_rgb(12, 16, 28);
+        let backdrop = Color32::from_rgb(20, 18, 28);
 
         CentralPanel::default()
             .frame(Frame::NONE.fill(backdrop).inner_margin(Margin::same(12)))
@@ -664,15 +712,13 @@ impl eframe::App for PreviewRendererApp {
                 match scene.kind {
                     PreviewSceneKind::Win32LiquidSnip => {
                         // Simulated bright desktop browser article underneath the native Win32
-                        // UpdateLayeredWindow(ULW_ALPHA) Liquid Glass snip overlay — proving zero
-                        // black screen, airy translucent veil, and crystal-clear live cutout lens!
+                        // UpdateLayeredWindow(ULW_ALPHA) soft sakura snip overlay
                         let painter = child.painter();
                         painter.rect_filled(
                             target_rect,
                             egui::CornerRadius::same(12),
-                            Color32::from_rgb(245, 248, 255),
+                            Color32::from_rgb(248, 246, 252),
                         );
-                        // Browser title chrome
                         let chrome = Rect::from_min_size(
                             target_rect.min,
                             Vec2::new(target_rect.width(), 38.0),
@@ -685,31 +731,29 @@ impl eframe::App for PreviewRendererApp {
                                 sw: 0,
                                 se: 0,
                             },
-                            Color32::from_rgb(228, 236, 248),
+                            Color32::from_rgb(236, 232, 244),
                         );
                         painter.text(
                             Pos2::new(target_rect.left() + 18.0, target_rect.top() + 19.0),
                             egui::Align2::LEFT_CENTER,
                             "● ● ●   docs.microsoft.com/en-us/azure/ai-services/translator",
                             egui::FontId::proportional(12.5),
-                            Color32::from_rgb(70, 88, 118),
+                            Color32::from_rgb(86, 78, 108),
                         );
-                        // Article heading & body lines
                         painter.text(
                             Pos2::new(target_rect.left() + 68.0, target_rect.top() + 88.0),
                             egui::Align2::LEFT_CENTER,
                             "Azure AI Translator — Instant Neural Translation",
                             egui::FontId::proportional(20.0),
-                            Color32::from_rgb(18, 30, 54),
+                            Color32::from_rgb(36, 30, 50),
                         );
                         painter.text(
                             Pos2::new(target_rect.left() + 68.0, target_rect.top() + 122.0),
                             egui::Align2::LEFT_CENTER,
                             "Build fast, accurate multilingual desktop workflows with zero lag.",
                             egui::FontId::proportional(13.5),
-                            Color32::from_rgb(82, 98, 128),
+                            Color32::from_rgb(92, 84, 114),
                         );
-                        // Highlighted article card inside the cutout region (64..588, 146..224)
                         let quote_rect = Rect::from_min_max(
                             Pos2::new(target_rect.left() + 72.0, target_rect.top() + 154.0),
                             Pos2::new(target_rect.left() + 580.0, target_rect.top() + 216.0),
@@ -717,38 +761,37 @@ impl eframe::App for PreviewRendererApp {
                         painter.rect_filled(
                             quote_rect,
                             egui::CornerRadius::same(8),
-                            Color32::from_rgb(232, 242, 255),
+                            Color32::from_rgb(246, 236, 244),
                         );
                         painter.text(
                             Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 20.0),
                             egui::Align2::LEFT_CENTER,
                             "Fluid desktop companion with instant flash-free screen translation.",
                             egui::FontId::proportional(14.5),
-                            Color32::from_rgb(14, 34, 68),
+                            Color32::from_rgb(34, 28, 48),
                         );
                         painter.text(
                             Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 44.0),
                             egui::Align2::LEFT_CENTER,
                             "Native Win32 UpdateLayeredWindow keeps the live desktop 100% visible.",
                             egui::FontId::proportional(13.5),
-                            Color32::from_rgb(42, 72, 116),
+                            Color32::from_rgb(76, 66, 98),
                         );
                         painter.text(
                             Pos2::new(target_rect.left() + 68.0, target_rect.top() + 278.0),
                             egui::Align2::LEFT_CENTER,
                             "Free F0 tier includes 2,000,000 characters per month across 100+ languages.",
                             egui::FontId::proportional(13.5),
-                            Color32::from_rgb(72, 86, 114),
+                            Color32::from_rgb(88, 80, 108),
                         );
                         painter.text(
                             Pos2::new(target_rect.left() + 68.0, target_rect.top() + 308.0),
                             egui::Align2::LEFT_CENTER,
                             "Supports automatic language detection, bilingual dictionary IPA & instant TTS.",
                             egui::FontId::proportional(13.5),
-                            Color32::from_rgb(72, 86, 114),
+                            Color32::from_rgb(88, 80, 108),
                         );
 
-                        // Composite exact premultiplied-BGRA output from `render_liquid_glass_snip_frame`
                         let snip_tex = self.ensure_win32_snip_texture(
                             ctx,
                             scene.width as usize,
@@ -764,41 +807,58 @@ impl eframe::App for PreviewRendererApp {
                             width: 1920,
                             height: 1080,
                         };
-                        child.add_space(10.0);
+                        child.add_space(24.0);
                         let _ = self.pet_preview.render(ctx, &mut child, fake_screen);
                     }
+                    PreviewSceneKind::QuickLookupViEn => {
+                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
+                        let inner = target_rect.shrink(10.0);
+                        let mut q_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(inner)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.quick_lookup.render(ctx, &mut q_ui, &self.palette);
+                    }
                     PreviewSceneKind::DockedSnipPopover => {
-                        // Simulated webpage text selected on top + Liquid Glass popover docked directly underneath!
+                        // Simulated multi-line selected text on top + soft glass popover docked right below
                         paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
                         let painter = child.painter();
                         let sel_rect = Rect::from_min_size(
                             Pos2::new(target_rect.left() + 20.0, target_rect.top() + 18.0),
-                            Vec2::new(516.0, 52.0),
+                            Vec2::new(516.0, 62.0),
                         );
                         painter.rect_filled(
                             sel_rect,
                             egui::CornerRadius::same(10),
-                            Color32::from_rgba_unmultiplied(242, 248, 255, 22),
+                            Color32::from_rgba_unmultiplied(255, 246, 252, 18),
                         );
                         painter.rect_stroke(
                             sel_rect,
                             egui::CornerRadius::same(10),
                             egui::Stroke::new(
                                 1.4_f32,
-                                Color32::from_rgba_unmultiplied(150, 224, 255, 210),
+                                Color32::from_rgba_unmultiplied(244, 158, 190, 210),
                             ),
                             egui::StrokeKind::Outside,
                         );
                         painter.text(
-                            Pos2::new(sel_rect.left() + 14.0, sel_rect.center().y),
+                            Pos2::new(sel_rect.left() + 14.0, sel_rect.top() + 21.0),
                             egui::Align2::LEFT_CENTER,
-                            "Fluid desktop companion with instant flash-free screen translation.",
-                            egui::FontId::proportional(14.5),
-                            Color32::from_rgb(240, 246, 255),
+                            "Fluid desktop companion.",
+                            egui::FontId::proportional(14.0),
+                            Color32::from_rgb(249, 246, 253),
+                        );
+                        painter.text(
+                            Pos2::new(sel_rect.left() + 14.0, sel_rect.top() + 44.0),
+                            egui::Align2::LEFT_CENTER,
+                            "Keeps every line break clean and readable.",
+                            egui::FontId::proportional(14.0),
+                            Color32::from_rgb(220, 214, 236),
                         );
                         let bubble_rect = Rect::from_min_size(
                             Pos2::new(sel_rect.left(), sel_rect.bottom() + 10.0),
-                            Vec2::new(516.0, 220.0),
+                            Vec2::new(516.0, 236.0),
                         );
                         let mut b_ui = child.new_child(
                             egui::UiBuilder::new()
@@ -825,7 +885,7 @@ impl eframe::App for PreviewRendererApp {
                             egui::Align2::CENTER_CENTER,
                             "Simulated Video / Game Subtitle Area",
                             egui::FontId::proportional(15.0),
-                            Color32::from_rgba_unmultiplied(226, 238, 255, 165),
+                            Color32::from_rgba_unmultiplied(242, 236, 252, 168),
                         );
                         let _ = self.live_box.render(ctx, &mut child, &self.palette);
                     }
@@ -851,11 +911,11 @@ impl eframe::App for PreviewRendererApp {
     }
 }
 
-/// Paints a silky smooth vertex-interpolated deep-sapphire aurora wallpaper backdrop for UI
-/// preview scenes (zero concentric rings!) so Liquid Glass translucency and specular rims pop.
+/// Paints a cozy soft-dusk lavender-sakura mesh wallpaper backdrop for UI preview scenes
+/// (zero banding!) so Soft Frosted Pastel Glass cards look calm and inviting.
 fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
     let cr = egui::CornerRadius::same(radius.round() as u8);
-    painter.rect_filled(rect, cr, Color32::from_rgb(10, 18, 38));
+    painter.rect_filled(rect, cr, Color32::from_rgb(28, 24, 40));
 
     let clipped = painter.with_clip_rect(rect);
     let cols = 16usize;
@@ -870,19 +930,19 @@ fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
             let u = rx as f32 / cols as f32;
             let x = rect.left() + rect.width() * u;
 
-            // Smooth Gaussian aurora lobes (deep sapphire, luminous aqua, midnight indigo)
-            let d1 = ((u - 0.18).powi(2) * 2.2 + (v - 0.22).powi(2) * 2.4).min(10.0);
-            let lobe1 = (-d1 * 2.2).exp();
+            // Soft pastel twilight lobes (dusty rose, warm lavender, twilight indigo)
+            let d1 = ((u - 0.20).powi(2) * 2.0 + (v - 0.24).powi(2) * 2.2).min(10.0);
+            let lobe1 = (-d1 * 2.0).exp();
 
-            let d2 = ((u - 0.84).powi(2) * 2.1 + (v - 0.28).powi(2) * 2.2).min(10.0);
-            let lobe2 = (-d2 * 2.1).exp();
+            let d2 = ((u - 0.82).powi(2) * 2.0 + (v - 0.30).powi(2) * 2.2).min(10.0);
+            let lobe2 = (-d2 * 2.0).exp();
 
-            let d3 = ((u - 0.50).powi(2) * 2.0 + (v - 0.88).powi(2) * 2.4).min(10.0);
-            let lobe3 = (-d3 * 2.0).exp();
+            let d3 = ((u - 0.50).powi(2) * 1.9 + (v - 0.86).powi(2) * 2.2).min(10.0);
+            let lobe3 = (-d3 * 1.9).exp();
 
-            let r = 10.0 + lobe1 * 24.0 + lobe2 * 16.0 + lobe3 * 46.0;
-            let g = 18.0 + lobe1 * 72.0 + lobe2 * 116.0 + lobe3 * 42.0;
-            let b = 40.0 + lobe1 * 142.0 + lobe2 * 138.0 + lobe3 * 124.0;
+            let r = 32.0 + lobe1 * 72.0 + lobe2 * 44.0 + lobe3 * 54.0;
+            let g = 28.0 + lobe1 * 40.0 + lobe2 * 38.0 + lobe3 * 46.0;
+            let b = 48.0 + lobe1 * 68.0 + lobe2 * 82.0 + lobe3 * 76.0;
 
             mesh.vertices.push(egui::epaint::Vertex {
                 pos: Pos2::new(x, y),

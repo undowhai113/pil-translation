@@ -185,7 +185,7 @@ mod win32_tray {
                 snip: format_label("Khoanh vùng dịch", &config.hotkey_snip),
                 clipboard: format_label("Dịch Clipboard", &config.hotkey_clipboard),
                 live_box: format_label("Khung phụ đề Live", &config.hotkey_live_box),
-                quick_input: format_label("Nhập nhanh", &config.hotkey_quick_input),
+                quick_input: format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input),
                 ghost: format_label("Chế độ Ghost", &config.hotkey_ghost),
                 ghost_checked: config.ghost_mode,
                 pet_visible: true,
@@ -313,7 +313,7 @@ mod win32_tray {
                 guard.snip = format_label("Khoanh vùng dịch", &config.hotkey_snip);
                 guard.clipboard = format_label("Dịch Clipboard", &config.hotkey_clipboard);
                 guard.live_box = format_label("Khung phụ đề Live", &config.hotkey_live_box);
-                guard.quick_input = format_label("Nhập nhanh", &config.hotkey_quick_input);
+                guard.quick_input = format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input);
                 guard.ghost = format_label("Chế độ Ghost", &config.hotkey_ghost);
                 guard.ghost_checked = config.ghost_mode;
             }
@@ -676,7 +676,7 @@ mod non_windows_tray {
                 None,
             );
             let quick_input_item = MenuItem::new(
-                format_label("Nhập nhanh", &config.hotkey_quick_input),
+                format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input),
                 true,
                 None,
             );
@@ -755,7 +755,7 @@ mod non_windows_tray {
             self.live_box_item
                 .set_text(format_label("Khung phụ đề Live", &config.hotkey_live_box));
             self.quick_input_item
-                .set_text(format_label("Nhập nhanh", &config.hotkey_quick_input));
+                .set_text(format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input));
             self.ghost_item
                 .set_text(format_label("Chế độ Ghost", &config.hotkey_ghost));
             self.ghost_item.set_checked(config.ghost_mode);

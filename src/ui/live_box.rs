@@ -187,27 +187,27 @@ impl LiveBoxState {
                 Color32::from_rgba_unmultiplied(12, 16, 28, 12),
             );
 
-            // Dashed glowing Liquid Glass border (liquid-aqua when scanning, amber when paused)
+            // Dashed soft-pastel border (soft sakura-lavender when scanning, butter-gold when paused)
             let (glow_col, dash_col) = if self.paused {
                 (
-                    Color32::from_rgba_unmultiplied(252, 211, 77, 70),
-                    Color32::from_rgb(252, 218, 112),
+                    Color32::from_rgba_unmultiplied(252, 214, 126, 54),
+                    Color32::from_rgb(252, 214, 126),
                 )
             } else {
                 (
-                    Color32::from_rgba_unmultiplied(116, 218, 255, 86),
-                    Color32::from_rgb(154, 232, 255),
+                    Color32::from_rgba_unmultiplied(244, 152, 190, 56),
+                    Color32::from_rgb(248, 174, 206),
                 )
             };
             painter.rect_stroke(
                 inner_rect.expand(1.5),
                 CornerRadius::same(11),
-                Stroke::new(3.8_f32, glow_col),
+                Stroke::new(3.0_f32, glow_col),
                 StrokeKind::Outside,
             );
-            draw_dashed_rect(&painter, inner_rect, 10.0, 6.0, Stroke::new(1.9_f32, dash_col));
+            draw_dashed_rect(&painter, inner_rect, 10.0, 6.0, Stroke::new(1.8_f32, dash_col));
 
-            // Inner size readout badge (top-left Liquid Glass capsule)
+            // Inner size readout badge (top-left soft glass capsule)
             let dims = format!(
                 "{} × {} px",
                 inner_rect.width().round() as u32,
@@ -219,22 +219,22 @@ impl LiveBoxState {
                 Align2::LEFT_TOP,
                 &dims,
                 FontId::monospace(11.5),
-                Color32::from_rgba_unmultiplied(14, 22, 40, 206),
-                Color32::from_rgb(232, 244, 255),
+                Color32::from_rgba_unmultiplied(30, 28, 42, 218),
+                Color32::from_rgb(246, 242, 252),
             );
 
-            // Live status pill (top-right Liquid Glass capsule)
+            // Live status pill (top-right soft glass capsule)
             let (status_txt, status_bg, status_fg) = if self.paused {
                 (
                     "⏸ Tạm dừng",
-                    Color32::from_rgba_unmultiplied(68, 52, 18, 218),
-                    Color32::from_rgb(254, 218, 112),
+                    Color32::from_rgba_unmultiplied(68, 54, 30, 224),
+                    Color32::from_rgb(252, 214, 126),
                 )
             } else {
                 (
                     "● Đang quét",
-                    Color32::from_rgba_unmultiplied(16, 60, 56, 218),
-                    Color32::from_rgb(134, 244, 184),
+                    Color32::from_rgba_unmultiplied(30, 60, 48, 224),
+                    Color32::from_rgb(138, 236, 178),
                 )
             };
             draw_overlay_tag(
@@ -247,7 +247,7 @@ impl LiveBoxState {
                 status_fg,
             );
 
-            // 2. Sleek Liquid Glass Bottom Subtitle Slab
+            // 2. Cozy Soft Frosted Glass Bottom Subtitle Slab
             let bar_alpha = self.opacity.clamp(0.45, 1.0);
             let bar_bg_slot = ui.painter().add(egui::Shape::Noop);
             let dark_glass = ThemePalette::dark();
@@ -280,7 +280,7 @@ impl LiveBoxState {
                         ui.label(
                             RichText::new("Độ mờ:")
                                 .size(11.8)
-                                .color(Color32::from_rgb(186, 206, 236)),
+                                .color(dark_glass.text_secondary),
                         );
                         ui.add(
                             Slider::new(&mut self.opacity, 0.35..=1.0)
@@ -299,14 +299,11 @@ impl LiveBoxState {
                                     egui::Button::new(
                                         RichText::new("×")
                                             .size(14.5)
-                                            .color(Color32::from_rgb(228, 238, 255))
+                                            .color(dark_glass.text_primary)
                                             .strong(),
                                     )
-                                    .fill(Color32::from_rgba_unmultiplied(18, 30, 56, 186))
-                                    .stroke(Stroke::new(
-                                        0.95_f32,
-                                        Color32::from_rgba_unmultiplied(206, 232, 255, 78),
-                                    ))
+                                    .fill(dark_glass.btn_fill())
+                                    .stroke(Stroke::new(0.9_f32, dark_glass.btn_rim()))
                                     .corner_radius(CornerRadius::same(11)),
                                 )
                                 .on_hover_text("Đóng khung phụ đề (ESC)")
@@ -333,7 +330,7 @@ impl LiveBoxState {
                                         )
                                         .size(13.5)
                                         .italics()
-                                        .color(Color32::from_rgb(172, 190, 222)),
+                                        .color(dark_glass.text_muted),
                                     )
                                     .wrap(),
                                 );
@@ -343,7 +340,7 @@ impl LiveBoxState {
                                         RichText::new(&self.subtitle)
                                             .size(16.0)
                                             .strong()
-                                            .color(Color32::from_rgb(245, 249, 255)),
+                                            .color(dark_glass.text_primary),
                                     )
                                     .selectable(true)
                                     .wrap(),

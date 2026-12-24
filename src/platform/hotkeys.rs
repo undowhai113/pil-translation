@@ -132,6 +132,80 @@ impl DoubleCopyDetector {
         }
     }
 
+    /// Returns whether `seq` differs from the last observed OS clipboard sequence number.
+    pub fn has_sequence_changed(&self, seq: u32) -> bool {
+        self.last_sequence != Some(seq)
+    }
+
+    /// Records a sequence number update (e.g. Pili's own clipboard write) without priming or
+    /// triggering double-copy detection.
+    pub fn observe_sequence_without_trigger(&mut self, seq: u32) {
+        self.last_sequence = Some(seq);
+        self.last_copy = None;
+        self.last_text = None;
+    }
+
+    /// Tracks OS clipboard sequence changes together with the clipboard's plain-text snapshot.
+    ///
+    /// Specifically prevents screenshot tools (`Win + Shift + S`, PrintScreen, Snipping Tool)
+    /// and non-text clipboard updates from ever triggering `DoubleCopy`:
+    /// - If `text` is `None` or blank (image / file / empty clipboard), transient double-copy
+    ///   state is cleared and `false` is returned.
+    /// - Only triggers `true` when TWO sequence updates occur within [`Self::window`] carrying
+    ///   the **exact same** non-empty plain text (matching genuine `Ctrl+C` x2).
+    pub fn record_sequence_with_text_at(
+        &mut self,
+        seq: u32,
+        text: Option<&str>,
+        now: Instant,
+    ) -> bool {
+        let trimmed = text.map(str::trim).filter(|s| !s.is_empty());
+
+        match self.last_sequence {
+            None => {
+                self.last_sequence = Some(seq);
+                self.last_text = trimmed.map(str::to_string);
+                return false;
+            }
+            Some(prev) if prev == seq => return false,
+            Some(_) => {
+                self.last_sequence = Some(seq);
+            }
+        }
+
+        // Non-text clipboard writes (e.g. Win+Shift+S screenshot images) clear pending state
+        // and NEVER trigger DoubleCopy!
+        let Some(cur_text) = trimmed else {
+            self.last_copy = None;
+            self.last_text = None;
+            return false;
+        };
+
+        if let Some(triggered_at) = self.last_trigger {
+            if now.saturating_duration_since(triggered_at) < self.cooldown {
+                self.last_copy = None;
+                self.last_text = Some(cur_text.to_string());
+                return false;
+            }
+        }
+
+        let same_text = self.last_text.as_deref() == Some(cur_text);
+        if same_text {
+            if let Some(prev) = self.last_copy {
+                let elapsed = now.saturating_duration_since(prev);
+                if elapsed <= self.window {
+                    self.last_copy = None;
+                    self.last_trigger = Some(now);
+                    return true;
+                }
+            }
+        }
+
+        self.last_text = Some(cur_text.to_string());
+        self.last_copy = Some(now);
+        false
+    }
+
     /// Tracks clipboard text snapshots for platforms without a sequence counter.
     ///
     /// The initial snapshot seeds the baseline without triggering; subsequent distinct
@@ -469,9 +543,21 @@ fn run_clipboard_watcher(
         #[cfg(target_os = "windows")]
         {
             let seq = windows_clipboard_sequence_number();
-            if seq != 0 && detector.record_sequence_at(seq, now) {
-                let is_self_write = check_and_consume_self_write(&mut clipboard, &self_written);
-                if !is_self_write && tx.send(HotkeyEvent::DoubleCopy).is_err() {
+            if seq != 0 && detector.has_sequence_changed(seq) {
+                if clipboard.is_none() {
+                    clipboard = arboard::Clipboard::new().ok();
+                }
+                let clip_text = clipboard.as_mut().and_then(|cb| cb.get_text().ok());
+                let is_self_write = clip_text
+                    .as_deref()
+                    .map(|t| check_and_consume_self_write_text(t, &self_written))
+                    .unwrap_or(false);
+
+                if is_self_write {
+                    detector.observe_sequence_without_trigger(seq);
+                } else if detector.record_sequence_with_text_at(seq, clip_text.as_deref(), now)
+                    && tx.send(HotkeyEvent::DoubleCopy).is_err()
+                {
                     break;
                 }
             }
@@ -513,19 +599,10 @@ fn run_clipboard_watcher(
 }
 
 #[cfg(target_os = "windows")]
-fn check_and_consume_self_write(
-    clipboard: &mut Option<arboard::Clipboard>,
+fn check_and_consume_self_write_text(
+    text: &str,
     self_written: &Arc<Mutex<Option<String>>>,
 ) -> bool {
-    if clipboard.is_none() {
-        *clipboard = arboard::Clipboard::new().ok();
-    }
-    let Some(cb) = clipboard.as_mut() else {
-        return false;
-    };
-    let Ok(text) = cb.get_text() else {
-        return false;
-    };
     let trimmed = text.trim();
     if let Ok(mut guard) = self_written.lock() {
         if guard.as_deref() == Some(trimmed) {
@@ -558,6 +635,78 @@ mod tests {
 
         // Next press within 450ms of the previous copy DOES trigger.
         assert!(detector.record_copy_at(t1 + Duration::from_millis(900)));
+    }
+
+    #[test]
+    fn win_shift_s_image_clipboard_bursts_never_trigger_double_copy() {
+        let mut detector = DoubleCopyDetector::with_default_window();
+        let t0 = Instant::now();
+
+        // Baseline sequence with existing text on clipboard
+        assert!(!detector.record_sequence_with_text_at(10, Some("old text"), t0));
+
+        // User presses Win+Shift+S -> Snipping Tool writes screenshot image in 3 rapid steps
+        // (no plain text in clipboard -> text is None)
+        assert!(!detector.record_sequence_with_text_at(11, None, t0 + Duration::from_millis(80)));
+        assert!(!detector.record_sequence_with_text_at(12, None, t0 + Duration::from_millis(160)));
+        assert!(!detector.record_sequence_with_text_at(13, None, t0 + Duration::from_millis(240)));
+
+        // Even if the user had just copied text 100ms earlier and then pressed Win+Shift+S,
+        // the image write clears pending state and never triggers.
+        let t1 = t0 + Duration::from_secs(2);
+        assert!(!detector.record_sequence_with_text_at(14, Some("hello"), t1));
+        assert!(!detector.record_sequence_with_text_at(15, None, t1 + Duration::from_millis(100)));
+        assert!(!detector.record_sequence_with_text_at(16, None, t1 + Duration::from_millis(180)));
+        assert!(!detector.record_sequence_with_text_at(
+            17,
+            Some("hello"),
+            t1 + Duration::from_millis(260)
+        ));
+    }
+
+    #[test]
+    fn double_copy_sequence_requires_same_non_empty_text_within_window() {
+        let mut detector = DoubleCopyDetector::with_default_window();
+        let t0 = Instant::now();
+
+        // Seed baseline
+        assert!(!detector.record_sequence_with_text_at(100, Some("initial"), t0));
+
+        // Two rapid copies of DIFFERENT text do NOT trigger
+        assert!(!detector.record_sequence_with_text_at(
+            101,
+            Some("first word"),
+            t0 + Duration::from_millis(100)
+        ));
+        assert!(!detector.record_sequence_with_text_at(
+            102,
+            Some("second word"),
+            t0 + Duration::from_millis(250)
+        ));
+
+        // Genuine Ctrl+C x2 on the SAME text within 450ms DOES trigger
+        assert!(detector.record_sequence_with_text_at(
+            103,
+            Some("second word"),
+            t0 + Duration::from_millis(450)
+        ));
+
+        // Cooldown suppresses a rapid 3rd press
+        assert!(!detector.record_sequence_with_text_at(
+            104,
+            Some("second word"),
+            t0 + Duration::from_millis(600)
+        ));
+
+        // Self-write clears state so copying the same text later once won't trigger
+        let t2 = t0 + Duration::from_secs(3);
+        detector.observe_sequence_without_trigger(105);
+        assert!(!detector.record_sequence_with_text_at(106, Some("translated"), t2));
+        assert!(detector.record_sequence_with_text_at(
+            107,
+            Some("translated"),
+            t2 + Duration::from_millis(220)
+        ));
     }
 
     #[test]

@@ -1,8 +1,8 @@
 //! 60fps Desktop Companion state-machine, free-floating native OS drag, smooth spring
-//! animations, luminous WLOP medallion aura ring, quick-action dock, and context menu.
+//! animations, compact cute portrait badge, quick-action pill dock, and context menu.
 
 use std::collections::HashMap;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 use std::time::Duration;
 
 use egui::{
@@ -12,7 +12,7 @@ use egui::{
 
 use crate::assets::{SpriteManager, WLOP_AVATARS};
 use crate::models::{AppConfig, PetState, ScreenRect};
-use crate::ui::theme::{paint_liquid_glass_surface, ThemePalette};
+use crate::ui::theme::{liquid_glass_surface_shape, paint_liquid_glass_surface, ThemePalette};
 
 /// Actions emitted by [`PetController`] for the host application (`PiliApp`) to execute.
 #[derive(Debug, Clone, PartialEq)]
@@ -277,21 +277,21 @@ impl PetController {
         self.toast_text.as_deref()
     }
 
-    /// Computes recommended outer viewport dimensions with breathing halo room around the avatar
-    /// plus space for the optional toast pill and sleek quick-action dock.
+    /// Computes snug outer viewport dimensions around the cute compact avatar plus optional
+    /// mini toast pill and floating quick-action dock.
     pub fn window_size(&self) -> Vec2 {
         let sprite = self.pet_size as f32;
-        let aura_pad = 24.0;
+        let aura_pad = 12.0;
         let dock_visible = self.quick_bar_open || self.dock_progress > 0.02;
         let width = (sprite + aura_pad).max(if dock_visible {
-            356.0
+            338.0
         } else if self.toast_text.is_some() {
-            280.0
+            244.0
         } else {
             sprite + aura_pad
         });
-        let toast_h = if self.toast_text.is_some() { 42.0 } else { 6.0 };
-        let bar_h = if dock_visible { 46.0 } else { 6.0 };
+        let toast_h = if self.toast_text.is_some() { 30.0 } else { 4.0 };
+        let bar_h = if dock_visible { 42.0 } else { 4.0 };
         Vec2::new(width, sprite + aura_pad + toast_h + bar_h)
     }
 
@@ -590,51 +590,51 @@ impl PetController {
 
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
             let glass_palette = ThemePalette::dark();
-            // 1. Floating Liquid Glass toast capsule centered snugly above companion
+            // 1. Slim, subtle mini toast pill above companion (only when active)
             if let Some(msg) = self.toast_text.clone() {
                 let fade = (self.toast_remaining / 0.35).clamp(0.0, 1.0);
                 let fg_alpha = (255.0 * fade).round() as u8;
                 let toast_galley = ui.painter().layout_no_wrap(
                     msg.clone(),
-                    egui::FontId::proportional(11.8),
+                    egui::FontId::proportional(11.3),
                     Color32::WHITE,
                 );
-                let toast_w = (toast_galley.size().x + 28.0).min(ui.available_width() - 8.0);
+                let toast_w = (toast_galley.size().x + 22.0).min(ui.available_width() - 6.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(toast_w, 29.0),
+                    Vec2::new(toast_w, 24.0),
                     Layout::centered_and_justified(egui::Direction::LeftToRight),
                     |ui| {
                         let rect = ui.max_rect();
                         paint_liquid_glass_surface(
                             ui.painter(),
                             rect,
-                            14.5,
+                            12.0,
                             &glass_palette,
                             fade,
                             false,
                         );
                         Frame::NONE
-                            .inner_margin(Margin::symmetric(12, 4))
+                            .inner_margin(Margin::symmetric(10, 3))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new(msg).size(11.8).color(
-                                        Color32::from_rgba_unmultiplied(244, 248, 255, fg_alpha),
+                                    RichText::new(msg).size(11.3).color(
+                                        Color32::from_rgba_unmultiplied(249, 246, 253, fg_alpha),
                                     ),
                                 );
                             });
                     },
                 );
-                ui.add_space(4.0);
+                ui.add_space(3.0);
             } else {
-                ui.add_space(4.0);
+                ui.add_space(2.0);
             }
 
-            // 2. Interactive floating avatar with 60fps spring hover, breathing aura & native OS drag
+            // 2. Cute compact floating avatar charm with smooth spring hover & native OS drag
             let tex = self.texture_for_current_frame(ctx);
-            let slot_size = Vec2::splat(self.pet_size as f32 + 22.0);
+            let slot_size = Vec2::splat(self.pet_size as f32 + 12.0);
             let (slot_rect, response) = ui.allocate_exact_size(slot_size, Sense::click_and_drag());
 
-            // Smooth exponential hover spring (1.00 -> 1.06 scale)
+            // Smooth exponential hover spring (1.00 -> 1.05 scale)
             let hovered = response.hovered() || self.dragging || self.native_drag_active;
             let hover_target = if hovered { 1.0 } else { 0.0 };
             let hover_lerp = 1.0 - (-14.0 * dt).exp();
@@ -646,18 +646,19 @@ impl PetController {
                 ctx.set_cursor_icon(CursorIcon::Grab);
             }
 
-            // Smooth continuous floating sine levitation (pauses softly when hovered/dragged)
+            // Gentle subtle floating levitation (pauses softly when hovered/dragged)
             let float_amp = if matches!(self.state, PetState::Dragged | PetState::Falling) {
                 0.0
             } else {
-                2.8 * (1.0 - self.hover_progress * 0.55)
+                2.0 * (1.0 - self.hover_progress * 0.6)
             };
-            let bob_y = (self.visual_time * 2.1).sin() * float_amp;
-            let scale = 1.0 + 0.055 * self.hover_progress;
+            let bob_y = (self.visual_time * 2.0).sin() * float_amp;
+            let scale = 1.0 + 0.045 * self.hover_progress;
 
             let center = Pos2::new(slot_rect.center().x, slot_rect.center().y + bob_y);
             let draw_size = Vec2::splat(self.pet_size as f32 * scale);
             let draw_rect = Rect::from_center_size(center, draw_size);
+            let orb_radius = draw_size.x * 0.475;
 
             let ghost_alpha = if self.ghost_mode {
                 self.ghost_opacity
@@ -665,12 +666,12 @@ impl PetController {
                 1.0
             };
 
-            // Paint luminous 60fps medallion halo & orbiting starlight behind/around WLOP avatars
+            // Paint delicate soft contact shadow (zero bulky halo bubble!)
             if self.sprites.is_avatar_medallion() {
                 paint_medallion_backdrop(
                     ui.painter(),
                     center,
-                    draw_size.x * 0.455,
+                    orb_radius,
                     self.state,
                     self.visual_time,
                     self.hover_progress,
@@ -686,12 +687,12 @@ impl PetController {
             );
             Image::new(&tex).tint(tint).paint_at(ui, draw_rect);
 
-            // Paint crisp foreground luminous rim & orbiting Thinking comet arc over medallion edge
+            // Paint clean warm-pearl edge rim & tiny cute pastel status charm dot
             if self.sprites.is_avatar_medallion() {
                 paint_medallion_foreground_ring(
                     ui.painter(),
                     center,
-                    draw_size.x * 0.455,
+                    orb_radius,
                     self.state,
                     self.visual_time,
                     self.hover_progress,
@@ -750,9 +751,13 @@ impl PetController {
                 }
             } else {
                 response.context_menu(|ui| {
-                    ui.set_min_width(225.0);
+                    ui.set_min_width(235.0);
                     if ui.button("🔍 Khoanh vùng dịch (Alt+Q)").clicked() {
                         actions.push(PetAction::Snip);
+                        ui.close_menu();
+                    }
+                    if ui.button("📖 Tra từ Việt ↔ Anh (Alt+I)").clicked() {
+                        actions.push(PetAction::QuickInput);
                         ui.close_menu();
                     }
                     if ui.button("Dịch Clipboard (Alt+T)").clicked() {
@@ -761,10 +766,6 @@ impl PetController {
                     }
                     if ui.button("💬 Khung phụ đề Live (Alt+L)").clicked() {
                         actions.push(PetAction::ToggleLiveBox);
-                        ui.close_menu();
-                    }
-                    if ui.button("⌨ Nhập nhanh (Alt+I)").clicked() {
-                        actions.push(PetAction::QuickInput);
                         ui.close_menu();
                     }
                     ui.separator();
@@ -834,59 +835,37 @@ impl PetController {
                 });
             }
 
-            // 3. Apple-inspired Liquid Glass floating quick-action capsule centered below orb
+            // 3. Cute compact Soft Pastel Glass floating quick-action pill dock below companion
             if self.quick_bar_open || self.dock_progress > 0.02 {
                 let p = ease_out_cubic(self.dock_progress);
-                ui.add_space(3.0 + (1.0 - p) * 5.0);
-                let dock_w = 342.0_f32.min(ui.available_width() - 4.0);
+                ui.add_space(2.0 + (1.0 - p) * 4.0);
+                let dock_w = 312.0_f32.min(ui.available_width() - 4.0);
                 ui.allocate_ui_with_layout(
-                    Vec2::new(dock_w, 38.0),
+                    Vec2::new(dock_w, 34.0),
                     Layout::centered_and_justified(egui::Direction::LeftToRight),
                     |ui| {
+                        let bg_idx = ui.painter().add(egui::Shape::Noop);
                         let dock_rect = ui.max_rect();
-                        paint_liquid_glass_surface(
-                            ui.painter(),
-                            dock_rect,
-                            18.0,
-                            &glass_palette,
-                            p,
-                            false,
-                        );
-                        Frame::NONE
-                            .inner_margin(Margin::symmetric(8, 5))
+                        let inner_resp = Frame::NONE
+                            .inner_margin(Margin::symmetric(7, 4))
                             .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.5;
+                                ui.horizontal_centered(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     if quick_bar_btn(
                                         ui,
-                                        "Khoanh dịch",
-                                        "Khoanh vùng dịch trực tiếp Liquid Glass (Alt+Q)",
-                                        true,
+                                        "Khoanh",
+                                        "Khoanh vùng dịch trực tiếp trên màn hình (Alt+Q)",
+                                        QuickBtnTone::Primary,
                                         p,
                                     ) {
                                         self.quick_bar_open = false;
                                         actions.push(PetAction::Snip);
                                     }
-                                    if quick_bar_btn(ui, "Clip", "Dịch Clipboard (Alt+T)", false, p)
-                                    {
-                                        self.quick_bar_open = false;
-                                        actions.push(PetAction::ClipboardTranslate);
-                                    }
                                     if quick_bar_btn(
                                         ui,
-                                        "Live",
-                                        "Bật/tắt khung phụ đề Live (Alt+L)",
-                                        false,
-                                        p,
-                                    ) {
-                                        self.quick_bar_open = false;
-                                        actions.push(PetAction::ToggleLiveBox);
-                                    }
-                                    if quick_bar_btn(
-                                        ui,
-                                        "Nhập",
-                                        "Nhập văn bản nhanh (Alt+I)",
-                                        false,
+                                        "Tra từ",
+                                        "Mở hộp tra từ & dịch nhanh Việt ↔ Anh (Alt+I)",
+                                        QuickBtnTone::Accent,
                                         p,
                                     ) {
                                         self.quick_bar_open = false;
@@ -894,9 +873,29 @@ impl PetController {
                                     }
                                     if quick_bar_btn(
                                         ui,
+                                        "Clip",
+                                        "Dịch văn bản / ảnh trong Clipboard (Alt+T)",
+                                        QuickBtnTone::Subtle,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::ClipboardTranslate);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
+                                        "Live",
+                                        "Bật/tắt khung phụ đề Live (Alt+L)",
+                                        QuickBtnTone::Subtle,
+                                        p,
+                                    ) {
+                                        self.quick_bar_open = false;
+                                        actions.push(PetAction::ToggleLiveBox);
+                                    }
+                                    if quick_bar_btn(
+                                        ui,
                                         "Ảnh",
                                         "Đổi nhanh Avatar WLOP (1..8)",
-                                        false,
+                                        QuickBtnTone::Subtle,
                                         p,
                                     ) {
                                         actions.push(PetAction::CycleWlopAvatar);
@@ -905,7 +904,7 @@ impl PetController {
                                         ui,
                                         "⚙",
                                         "Cài đặt, Bộ sưu tập Avatar & Azure F0",
-                                        false,
+                                        QuickBtnTone::Subtle,
                                         p,
                                     ) {
                                         self.quick_bar_open = false;
@@ -913,6 +912,11 @@ impl PetController {
                                     }
                                 });
                             });
+                        let pill_rect = inner_resp.response.rect.union(dock_rect);
+                        ui.painter().set(
+                            bg_idx,
+                            liquid_glass_surface_shape(pill_rect, 17.0, &glass_palette, p, false),
+                        );
                     },
                 );
             }
@@ -942,7 +946,7 @@ impl PetController {
     }
 }
 
-/// Paints soft drop shadow + breathing Liquid Glass aura behind the circular avatar orb.
+/// Paints a soft, natural drop shadow behind the compact circular avatar charm — zero giant halo bubble!
 fn paint_medallion_backdrop(
     painter: &egui::Painter,
     center: Pos2,
@@ -952,54 +956,41 @@ fn paint_medallion_backdrop(
     hover: f32,
     alpha_scale: f32,
 ) {
-    let breath = (t * 2.2).sin() * 0.5 + 0.5;
-
-    // Soft floating ambient drop shadow
-    let shadow_center = Pos2::new(center.x, center.y + 4.5);
+    // Soft grounded shadow directly beneath the avatar sticker
+    let shadow_center = Pos2::new(center.x, center.y + 2.5 + hover * 1.0);
     painter.circle_filled(
         shadow_center,
-        radius + 3.0,
-        Color32::from_rgba_unmultiplied(4, 9, 22, (84.0 * alpha_scale).round() as u8),
+        radius + 1.2,
+        Color32::from_rgba_unmultiplied(12, 10, 20, ((56.0 + hover * 20.0) * alpha_scale).round() as u8),
     );
 
-    let (hr, hg, hb, base_a) = match state {
-        PetState::Thinking => (88u8, 206u8, 255u8, 56.0 + breath * 26.0),
-        PetState::Speaking => (254, 218, 114, 58.0 + breath * 28.0),
-        PetState::Dragged => (144, 222, 255, 64.0),
-        PetState::Sleeping | PetState::Ghost => (118, 152, 224, 22.0 + breath * 10.0),
-        _ => (
-            lerp_u8(122, 238, hover * 0.4),
-            lerp_u8(196, 228, hover * 0.4),
-            255u8,
-            26.0 + breath * 16.0 + hover * 30.0,
-        ),
-    };
-
-    for (expand, weight) in [(9.0_f32, 0.22_f32), (5.2, 0.45), (2.2, 0.82)] {
-        let a = (base_a * weight * alpha_scale).clamp(0.0, 255.0).round() as u8;
+    // Subtle soft sakura hover blush strictly hugging the avatar (only 3px on hover)
+    if hover > 0.02 {
         painter.circle_filled(
             center,
-            radius + expand,
-            Color32::from_rgba_unmultiplied(hr, hg, hb, a),
+            radius + 3.0,
+            Color32::from_rgba_unmultiplied(244, 152, 190, (28.0 * hover * alpha_scale).round() as u8),
         );
     }
 
+    // Gentle soft ripple ring only while actively Speaking
     if state == PetState::Speaking {
-        let phase = (t * 1.15).fract();
-        let ripple_r = radius + 2.0 + phase * 9.5;
-        let ripple_a = ((1.0 - phase) * 150.0 * alpha_scale).round() as u8;
+        let phase = (t * 1.1).fract();
+        let ripple_r = radius + 1.5 + phase * 5.0;
+        let ripple_a = ((1.0 - phase) * 110.0 * alpha_scale).round() as u8;
         painter.circle_stroke(
             center,
             ripple_r,
             Stroke::new(
-                1.5_f32,
-                Color32::from_rgba_unmultiplied(254, 224, 134, ripple_a),
+                1.2_f32,
+                Color32::from_rgba_unmultiplied(254, 216, 130, ripple_a),
             ),
         );
     }
 }
 
-/// Paints the Liquid Glass crystal dome rim, curved specular highlight crescent, and 60fps comet.
+/// Paints a clean, cute warm-pearl rim and a tiny pastel status dot at the bottom-right corner
+/// (plus a delicate spinning pastel arc closely hugging the rim while Thinking).
 fn paint_medallion_foreground_ring(
     painter: &egui::Painter,
     center: Pos2,
@@ -1009,165 +1000,129 @@ fn paint_medallion_foreground_ring(
     hover: f32,
     alpha_scale: f32,
 ) {
-    let ring_r = radius + 0.6;
-    // 1. Crisp frosted crystal outer Fresnel ring
+    let ring_r = radius + 0.5;
+
+    // 1. Clean, delicate pearl-cream sticker rim (soft sakura blush on hover)
     let ring_col = match state {
         PetState::Thinking => Color32::from_rgba_unmultiplied(
-            138,
-            220,
+            198,
+            176,
             255,
-            (215.0 * alpha_scale).round() as u8,
+            (220.0 * alpha_scale).round() as u8,
         ),
         PetState::Speaking => Color32::from_rgba_unmultiplied(
             254,
-            222,
-            128,
+            216,
+            130,
             (225.0 * alpha_scale).round() as u8,
         ),
         PetState::Dragged => Color32::from_rgba_unmultiplied(
-            188,
-            236,
-            255,
-            (235.0 * alpha_scale).round() as u8,
+            246,
+            162,
+            196,
+            (236.0 * alpha_scale).round() as u8,
         ),
         PetState::Sleeping | PetState::Ghost => Color32::from_rgba_unmultiplied(
-            144,
-            174,
-            228,
-            (118.0 * alpha_scale).round() as u8,
+            180,
+            172,
+            208,
+            (130.0 * alpha_scale).round() as u8,
         ),
         _ => Color32::from_rgba_unmultiplied(
-            lerp_u8(198, 255, hover * 0.7),
-            lerp_u8(224, 250, hover * 0.7),
-            255,
-            ((152.0 + hover * 82.0) * alpha_scale).round() as u8,
+            lerp_u8(255, 248, hover),
+            lerp_u8(246, 168, hover),
+            lerp_u8(252, 202, hover),
+            ((162.0 + hover * 72.0) * alpha_scale).round() as u8,
         ),
     };
-    painter.circle_stroke(center, ring_r, Stroke::new(1.5 + hover * 0.4, ring_col));
+    painter.circle_stroke(center, ring_r, Stroke::new(1.4_f32 + hover * 0.35, ring_col));
 
-    // 2. Signature Liquid Glass curved top-left specular crescent reflection on the crystal bezel
-    let spec_segs = 14usize;
-    let arc_start = -PI * 0.88;
-    let arc_end = -PI * 0.16;
-    for i in 0..spec_segs {
-        let f0 = i as f32 / spec_segs as f32;
-        let f1 = (i + 1) as f32 / spec_segs as f32;
-        let mid = (f0 + f1) * 0.5;
-        let arch = (mid * PI).sin().powf(0.8);
-        let a0 = arc_start + f0 * (arc_end - arc_start);
-        let a1 = arc_start + f1 * (arc_end - arc_start);
-        let r_inner = ring_r - 1.1;
-        let p0 = Pos2::new(center.x + a0.cos() * r_inner, center.y + a0.sin() * r_inner);
-        let p1 = Pos2::new(center.x + a1.cos() * r_inner, center.y + a1.sin() * r_inner);
-        let sa = ((196.0 + hover * 48.0) * arch * alpha_scale).round() as u8;
-        painter.line_segment(
-            [p0, p1],
-            Stroke::new(2.0_f32 * arch + 0.6, Color32::from_rgba_unmultiplied(255, 255, 255, sa)),
-        );
-    }
-
-    // 3. Delicate bottom-right cyan caustic bounce reflection
-    let caust_segs = 10usize;
-    let c_start = PI * 0.15;
-    let c_end = PI * 0.85;
-    for i in 0..caust_segs {
-        let f0 = i as f32 / caust_segs as f32;
-        let f1 = (i + 1) as f32 / caust_segs as f32;
-        let arch = (((f0 + f1) * 0.5) * PI).sin();
-        let a0 = c_start + f0 * (c_end - c_start);
-        let a1 = c_start + f1 * (c_end - c_start);
-        let r_inner = ring_r - 0.8;
-        let p0 = Pos2::new(center.x + a0.cos() * r_inner, center.y + a0.sin() * r_inner);
-        let p1 = Pos2::new(center.x + a1.cos() * r_inner, center.y + a1.sin() * r_inner);
-        let ca = (118.0 * arch * alpha_scale).round() as u8;
-        painter.line_segment(
-            [p0, p1],
-            Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(128, 214, 255, ca)),
-        );
-    }
-
-    // 4. Smooth 60fps orbiting luminous comet arc while Thinking
+    // 2. Graceful thin spinning pastel arc strictly hugging the rim while Thinking
     if state == PetState::Thinking {
-        let head_angle = t * 4.2;
-        let segments = 20usize;
-        let arc_span = PI * 0.85;
+        let head_angle = t * 4.0;
+        let segments = 16usize;
+        let arc_span = PI * 0.72;
         for i in 0..segments {
             let f0 = i as f32 / segments as f32;
             let f1 = (i + 1) as f32 / segments as f32;
             let a0 = head_angle - f0 * arc_span;
             let a1 = head_angle - f1 * arc_span;
-            let p0 = Pos2::new(
-                center.x + a0.cos() * (ring_r + 1.5),
-                center.y + a0.sin() * (ring_r + 1.5),
-            );
-            let p1 = Pos2::new(
-                center.x + a1.cos() * (ring_r + 1.5),
-                center.y + a1.sin() * (ring_r + 1.5),
-            );
-            let tail_fade = (1.0 - f0).powf(1.5);
-            let seg_a = (242.0 * tail_fade * alpha_scale).round() as u8;
+            let r_arc = ring_r + 1.2;
+            let p0 = Pos2::new(center.x + a0.cos() * r_arc, center.y + a0.sin() * r_arc);
+            let p1 = Pos2::new(center.x + a1.cos() * r_arc, center.y + a1.sin() * r_arc);
+            let tail_fade = (1.0 - f0).powf(1.4);
+            let seg_a = (232.0 * tail_fade * alpha_scale).round() as u8;
             let seg_col = Color32::from_rgba_unmultiplied(
-                lerp_u8(102, 255, 1.0 - f0),
-                lerp_u8(212, 248, 1.0 - f0),
-                255,
+                lerp_u8(198, 244, 1.0 - f0),
+                lerp_u8(176, 134, 1.0 - f0),
+                lerp_u8(255, 178, 1.0 - f0),
                 seg_a,
             );
-            painter.line_segment([p0, p1], Stroke::new(2.4 * tail_fade + 0.7, seg_col));
+            painter.line_segment([p0, p1], Stroke::new(2.0 * tail_fade + 0.6, seg_col));
         }
-        let tip = Pos2::new(
-            center.x + head_angle.cos() * (ring_r + 1.5),
-            center.y + head_angle.sin() * (ring_r + 1.5),
-        );
-        painter.circle_filled(
-            tip,
-            3.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, (250.0 * alpha_scale).round() as u8),
-        );
-    } else if !matches!(state, PetState::Sleeping | PetState::Ghost) {
-        // Subtle starlight spark gliding slowly along the Liquid Glass bezel
-        let angle = (t * 0.55) % TAU;
-        let spark = Pos2::new(
-            center.x + angle.cos() * (ring_r + 0.5),
-            center.y + angle.sin() * (ring_r + 0.5),
-        );
-        let glow_a = ((118.0 + hover * 90.0) * alpha_scale).round() as u8;
-        let core_a = ((225.0 + hover * 30.0) * alpha_scale).round() as u8;
-        painter.circle_filled(
-            spark,
-            3.6,
-            Color32::from_rgba_unmultiplied(156, 224, 255, glow_a),
-        );
-        painter.circle_filled(
-            spark,
-            1.8,
-            Color32::from_rgba_unmultiplied(255, 255, 255, core_a),
-        );
     }
+
+    // 3. Cute tiny pastel status charm dot tucked neatly on bottom-right rim
+    let dot_angle = 0.72_f32; // ~41° bottom-right
+    let dot_pos = Pos2::new(
+        center.x + dot_angle.cos() * (ring_r - 1.5),
+        center.y + dot_angle.sin() * (ring_r - 1.5),
+    );
+    let dot_col = match state {
+        PetState::Thinking => Color32::from_rgb(244, 134, 178),
+        PetState::Speaking => Color32::from_rgb(254, 214, 124),
+        PetState::Sleeping | PetState::Ghost => Color32::from_rgb(170, 162, 206),
+        _ => Color32::from_rgb(134, 238, 178),
+    };
+    let dot_a = (255.0 * alpha_scale).round() as u8;
+    painter.circle_filled(
+        dot_pos,
+        5.4,
+        Color32::from_rgba_unmultiplied(28, 26, 38, (235.0 * alpha_scale).round() as u8),
+    );
+    painter.circle_filled(
+        dot_pos,
+        3.9,
+        Color32::from_rgba_unmultiplied(dot_col.r(), dot_col.g(), dot_col.b(), dot_a),
+    );
 }
 
-fn quick_bar_btn(ui: &mut Ui, label: &str, tooltip: &str, primary: bool, alpha: f32) -> bool {
-    let fill = if primary {
-        Color32::from_rgba_unmultiplied(60, 150, 255, (236.0 * alpha).round() as u8)
-    } else {
-        Color32::from_rgba_unmultiplied(20, 32, 58, (186.0 * alpha).round() as u8)
+#[derive(Clone, Copy)]
+enum QuickBtnTone {
+    Primary,
+    Accent,
+    Subtle,
+}
+
+fn quick_bar_btn(
+    ui: &mut Ui,
+    label: &str,
+    tooltip: &str,
+    tone: QuickBtnTone,
+    alpha: f32,
+) -> bool {
+    let (fill, stroke_col, fg) = match tone {
+        QuickBtnTone::Primary => (
+            Color32::from_rgba_unmultiplied(234, 114, 158, (240.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(255, 240, 248, (88.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha).round() as u8),
+        ),
+        QuickBtnTone::Accent => (
+            Color32::from_rgba_unmultiplied(128, 106, 214, (192.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(226, 214, 255, (72.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(252, 248, 255, (255.0 * alpha).round() as u8),
+        ),
+        QuickBtnTone::Subtle => (
+            Color32::from_rgba_unmultiplied(46, 44, 64, (206.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(255, 245, 252, (34.0 * alpha).round() as u8),
+            Color32::from_rgba_unmultiplied(244, 240, 252, (255.0 * alpha).round() as u8),
+        ),
     };
-    let stroke = if primary {
-        Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_unmultiplied(255, 255, 255, (150.0 * alpha).round() as u8),
-        )
-    } else {
-        Stroke::new(
-            0.95_f32,
-            Color32::from_rgba_unmultiplied(212, 234, 255, (76.0 * alpha).round() as u8),
-        )
-    };
-    let fg = Color32::from_rgba_unmultiplied(248, 251, 255, (255.0 * alpha).round() as u8);
     ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(fg).strong())
+        egui::Button::new(RichText::new(label).size(11.3).color(fg).strong())
             .fill(fill)
-            .stroke(stroke)
-            .corner_radius(CornerRadius::same(12)),
+            .stroke(Stroke::new(0.85_f32, stroke_col))
+            .corner_radius(CornerRadius::same(11)),
     )
     .on_hover_text(tooltip)
     .clicked()

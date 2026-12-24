@@ -64,6 +64,11 @@ pub enum AppAsyncMsg {
         capture_rect: Option<ScreenRect>,
         auto_inplace: bool,
     },
+    QuickLookupDone {
+        request_id: u64,
+        result: TranslationResult,
+        history_id: Option<i64>,
+    },
     OcrAndTranslateDone {
         request_id: u64,
         ocr: OcrResult,
@@ -180,6 +185,7 @@ pub struct PiliApp {
     last_pet_window_size: Option<(f32, f32)>,
     history_cache: Vec<HistoryItem>,
     request_seq: u64,
+    quick_lookup_seq: u64,
     live_box_gen: u64,
     live_box_in_flight: bool,
     live_box_last_img: Option<Arc<DynamicImage>>,
@@ -235,9 +241,6 @@ impl PiliApp {
         let screen_bounds = ScreenCapture::primary_screen_logical_rect();
 
         let mut pet = PetController::new(&config);
-        if !options.headless {
-            pet.show_toast("Pili sẵn sàng — Kéo thả tự do • Alt+Q khoanh dịch!", 4.5);
-        }
         if pet.has_initialized_pos() {
             pet.clamp_to_bounds(screen_bounds);
         } else {
@@ -292,6 +295,7 @@ impl PiliApp {
             last_pet_window_size: None,
             history_cache,
             request_seq: 0,
+            quick_lookup_seq: 0,
             live_box_gen: 0,
             live_box_in_flight: false,
             live_box_last_img: None,
@@ -368,6 +372,7 @@ impl PiliApp {
             last_pet_window_size: None,
             history_cache,
             request_seq: 0,
+            quick_lookup_seq: 0,
             live_box_gen: 0,
             live_box_in_flight: false,
             live_box_last_img: None,
@@ -529,7 +534,7 @@ impl PiliApp {
         }
     }
 
-    /// Smart Clipboard Translate: handles BOTH plain text AND screenshot images in clipboard!
+    /// Smart Clipboard Translate (`Alt+T` / Clip button): handles BOTH plain text AND screenshot images!
     pub fn trigger_clipboard_translate(&mut self, ctx: Option<&Context>) {
         if let Some(text) = read_clipboard_text() {
             self.translate_text_async(text, "auto".to_string(), None, None, false, None, ctx.cloned());
@@ -540,7 +545,69 @@ impl PiliApp {
             return;
         }
         self.pet
-            .show_toast("Clipboard trống — hãy copy chữ hoặc ảnh!", 2.8);
+            .show_toast("Clipboard trống — hãy copy chữ hoặc ảnh!", 2.4);
+    }
+
+    /// Text-only Clipboard Translate used exclusively by Double-`Ctrl+C` (`HotkeyEvent::DoubleCopy`).
+    /// Never OCR-translates clipboard images so `Win + Shift + S` screenshots are always ignored!
+    pub fn trigger_clipboard_text_translate(&mut self, ctx: Option<&Context>) {
+        if let Some(text) = read_clipboard_text() {
+            self.translate_text_async(
+                text,
+                "auto".to_string(),
+                None,
+                None,
+                false,
+                None,
+                ctx.cloned(),
+            );
+        }
+    }
+
+    /// Spawns an async interactive lookup for the **Tra từ & Dịch nhanh (Việt ↔ Anh)** popup,
+    /// delivering the result inline inside [`Self::quick_input`] without closing it.
+    pub fn translate_quick_lookup_async(
+        &mut self,
+        text: String,
+        source_lang: String,
+        target_lang: Option<String>,
+        ctx: Option<Context>,
+    ) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+
+        self.quick_lookup_seq = self.quick_lookup_seq.wrapping_add(1);
+        let request_id = self.quick_lookup_seq;
+        self.pet.set_thinking();
+        self.quick_input.set_loading();
+
+        let translator = Arc::clone(&self.translator);
+        let store = Arc::clone(&self.store);
+        let tx = self.async_tx.clone();
+
+        self.runtime.spawn(async move {
+            let result = translator
+                .translate_text(&text, &source_lang, target_lang.as_deref(), None, false)
+                .await;
+
+            let history_id =
+                if result.error.is_none() && !result.translated_text.trim().is_empty() {
+                    store.add(&result).ok().and_then(|item| item.id)
+                } else {
+                    None
+                };
+
+            let _ = tx.send(AppAsyncMsg::QuickLookupDone {
+                request_id,
+                result,
+                history_id,
+            });
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
     }
 
     /// Spawns a non-blocking async translation job on the `tokio` runtime.
@@ -688,6 +755,24 @@ impl PiliApp {
                         continue;
                     }
                     self.apply_translation_result(result, history_id, capture_rect, auto_inplace);
+                }
+                AppAsyncMsg::QuickLookupDone {
+                    request_id,
+                    result,
+                    history_id,
+                } => {
+                    if request_id != self.quick_lookup_seq {
+                        continue;
+                    }
+                    if result.error.is_some() {
+                        self.pet.set_idle();
+                    } else {
+                        self.pet.set_speaking(1.8);
+                        if self.history_dialog.open {
+                            self.refresh_history_cache();
+                        }
+                    }
+                    self.quick_input.set_result(result, history_id);
                 }
                 AppAsyncMsg::OcrAndTranslateDone {
                     request_id,
@@ -953,9 +1038,8 @@ impl PiliApp {
         for ev in self.hotkeys.poll_events() {
             match ev {
                 HotkeyEvent::Snip => self.trigger_snip(Some(ctx)),
-                HotkeyEvent::Clipboard | HotkeyEvent::DoubleCopy => {
-                    self.trigger_clipboard_translate(Some(ctx))
-                }
+                HotkeyEvent::Clipboard => self.trigger_clipboard_translate(Some(ctx)),
+                HotkeyEvent::DoubleCopy => self.trigger_clipboard_text_translate(Some(ctx)),
                 HotkeyEvent::LiveBox => self.toggle_live_box(),
                 HotkeyEvent::Ghost => self.toggle_ghost_mode(!self.config.ghost_mode),
                 HotkeyEvent::QuickInput => self.quick_input.open_fresh(),
@@ -998,8 +1082,7 @@ impl PiliApp {
         self.tray.set_pet_visible(true);
         self.pet.reset_to_visible_spot(self.screen_bounds);
         self.pet.quick_bar_open = true;
-        self.pet
-            .show_toast("Pili đây nè! Kéo thả tự do • Click mở thanh lệnh!", 3.2);
+        self.pet.show_toast("Pili đây nè!", 1.8);
         let desired_size = self.pet.window_size();
         self.last_pet_window_size = Some((desired_size.x, desired_size.y));
         self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
@@ -1081,6 +1164,7 @@ impl PiliApp {
                 BubbleAction::ToggleFavorite(id) => {
                     if let Ok(is_fav) = self.store.toggle_favorite(id) {
                         self.bubble.set_favorite(id, is_fav);
+                        self.quick_input.set_favorite(id, is_fav);
                         if self.history_dialog.open {
                             self.refresh_history_cache();
                         }
@@ -1117,6 +1201,7 @@ impl PiliApp {
                 HistoryAction::ToggleFavorite(id) => {
                     if let Ok(is_fav) = self.store.toggle_favorite(id) {
                         self.bubble.set_favorite(id, is_fav);
+                        self.quick_input.set_favorite(id, is_fav);
                         self.refresh_history_cache();
                     }
                 }
@@ -1566,14 +1651,14 @@ impl PiliApp {
             self.handle_history_actions(actions, ctx);
         }
 
-        // 7. Quick-Input Translation Popup
+        // 7. Interactive Quick Lookup & Translator Popup (Việt ↔ Anh)
         if self.quick_input.open {
             let mut actions = Vec::new();
             let builder = ViewportBuilder::default()
-                .with_title("Nhập nhanh — Pili")
+                .with_title("Tra từ & Dịch nhanh — Pili")
                 .with_always_on_top()
-                .with_inner_size(vec2(480.0, 265.0))
-                .with_min_inner_size(vec2(420.0, 220.0))
+                .with_inner_size(vec2(510.0, 475.0))
+                .with_min_inner_size(vec2(455.0, 360.0))
                 .with_resizable(true);
 
             ctx.show_viewport_immediate(
@@ -1607,15 +1692,32 @@ impl PiliApp {
                         } else {
                             Some(target_lang)
                         };
-                        self.translate_text_async(
+                        self.translate_quick_lookup_async(
                             text,
                             source_lang,
                             target,
-                            None,
-                            false,
-                            None,
                             Some(ctx.clone()),
                         );
+                    }
+                    QuickInputAction::CopyText(text) => {
+                        self.copy_to_clipboard(&text, "Đã chép vào Clipboard!");
+                    }
+                    QuickInputAction::Speak {
+                        text,
+                        lang,
+                        audio_url,
+                    } => {
+                        self.pet.set_speaking(2.2);
+                        self.tts.speak(&text, &lang, &audio_url);
+                    }
+                    QuickInputAction::ToggleFavorite(id) => {
+                        if let Ok(is_fav) = self.store.toggle_favorite(id) {
+                            self.quick_input.set_favorite(id, is_fav);
+                            self.bubble.set_favorite(id, is_fav);
+                            if self.history_dialog.open {
+                                self.refresh_history_cache();
+                            }
+                        }
                     }
                     QuickInputAction::Close => {
                         self.quick_input.open = false;

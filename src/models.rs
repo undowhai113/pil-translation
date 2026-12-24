@@ -159,7 +159,7 @@ pub struct ScreenRect {
 }
 
 /// Current schema version for [`AppConfig`] smooth upgrades.
-pub const CURRENT_CONFIG_VERSION: u32 = 2;
+pub const CURRENT_CONFIG_VERSION: u32 = 3;
 
 const fn legacy_config_version() -> u32 {
     1
@@ -232,7 +232,7 @@ impl Default for AppConfig {
             show_inplace_overlay: false,
             pet_skin: "wlop_1".to_string(),
             custom_skin_dir: String::new(),
-            pet_size: 96,
+            pet_size: 74,
             pet_wander: false,
             pet_gravity: false,
             pet_pos_x: None,

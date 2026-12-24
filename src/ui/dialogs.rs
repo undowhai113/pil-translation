@@ -6,13 +6,14 @@ use std::time::Duration;
 
 use egui::{
     Align, Color32, ComboBox, Context, CornerRadius, Frame, Grid, Image, Key, Label, Layout,
-    Margin, Modifiers, Rect, RichText, ScrollArea, Slider, Stroke, TextEdit, TextureHandle,
+    Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Slider, Stroke, TextEdit, TextureHandle,
     TextureOptions, Ui, Vec2,
 };
 
 use crate::assets::{SpriteManager, WLOP_AVATARS};
 use crate::models::{
-    AppConfig, HistoryItem, PetState, DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION,
+    AppConfig, HistoryItem, PetState, TranslationResult, DEFAULT_AZURE_ENDPOINT,
+    DEFAULT_AZURE_REGION,
 };
 use crate::ui::theme::{
     azure_button, decorate_liquid_glass_rect, language_label, liquid_glass_surface_shape,
@@ -179,21 +180,11 @@ impl SettingsDialogState {
                             .color(palette.text_primary),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close_bg = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(18, 30, 56, 186)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-                        };
-                        let close_rim = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(206, 232, 255, 78)
-                        } else {
-                            palette.border
-                        };
                         if ui
                             .add(
                                 egui::Button::new(RichText::new("×").size(15.0).strong())
-                                    .fill(close_bg)
-                                    .stroke(Stroke::new(0.9_f32, close_rim))
+                                    .fill(palette.btn_fill())
+                                    .stroke(Stroke::new(0.9_f32, palette.btn_rim()))
                                     .corner_radius(CornerRadius::same(11)),
                             )
                             .clicked()
@@ -206,7 +197,7 @@ impl SettingsDialogState {
 
                 ui.add_space(8.0);
 
-                // 3 Clean Liquid Glass Segmented Tabs
+                // 3 Clean Soft Glass Segmented Tabs
                 ui.horizontal_wrapped(|ui| {
                     tab_button(
                         ui,
@@ -341,12 +332,12 @@ impl SettingsDialogState {
                         ui.selectable_value(
                             &mut self.draft.theme,
                             "dark".to_string(),
-                            "Tối (Liquid Glass Dark)",
+                            "Tối (Mây Đêm • Soft Glass)",
                         );
                         ui.selectable_value(
                             &mut self.draft.theme,
                             "light".to_string(),
-                            "Sáng (Liquid Glass Light)",
+                            "Sáng (Sữa Dâu • Pearl Glass)",
                         );
                     });
                     ui.end_row();
@@ -359,7 +350,7 @@ impl SettingsDialogState {
             );
             ui.checkbox(
                 &mut self.draft.enable_double_copy_translate,
-                "Dịch nhanh khi nhấn Ctrl+C hai lần liên tiếp",
+                "Dịch nhanh khi nhấn Ctrl+C hai lần liên tiếp (chỉ chữ, bỏ qua Win+Shift+S)",
             );
             ui.checkbox(
                 &mut self.draft.show_inplace_overlay,
@@ -404,7 +395,7 @@ impl SettingsDialogState {
                     ui.add(TextEdit::singleline(&mut self.draft.hotkey_ghost).desired_width(140.0));
                     ui.end_row();
 
-                    ui.label("Hộp nhập văn bản nhanh:");
+                    ui.label("Hộp Tra từ & Dịch nhanh (Việt ↔ Anh):");
                     ui.add(
                         TextEdit::singleline(&mut self.draft.hotkey_quick_input)
                             .desired_width(140.0),
@@ -427,14 +418,14 @@ impl SettingsDialogState {
         palette: &ThemePalette,
         actions: &mut Vec<SettingsAction>,
     ) {
-        // 1. Highlighted Microsoft Azure Translator Free F0 Liquid Glass card!
+        // 1. Highlighted Microsoft Azure Translator Free F0 Soft Glass card!
         let azure_fill = if palette.is_dark {
-            Color32::from_rgba_unmultiplied(24, 72, 126, 128)
+            Color32::from_rgba_unmultiplied(36, 54, 84, 168)
         } else {
-            Color32::from_rgba_unmultiplied(226, 244, 255, 224)
+            Color32::from_rgba_unmultiplied(232, 245, 255, 232)
         };
         let azure_rim = if palette.is_dark {
-            Color32::from_rgba_unmultiplied(120, 214, 255, 165)
+            Color32::from_rgba_unmultiplied(112, 198, 252, 112)
         } else {
             palette.azure_blue
         };
@@ -776,19 +767,19 @@ impl SettingsDialogState {
                                 if selected {
                                     ui.painter().circle_filled(
                                         center,
-                                        28.5,
-                                        Color32::from_rgba_unmultiplied(120, 176, 255, 48),
+                                        27.5,
+                                        Color32::from_rgba_unmultiplied(244, 152, 190, 44),
                                     );
                                     ui.painter().circle_stroke(
                                         center,
-                                        26.5,
-                                        Stroke::new(2.2_f32, palette.gold),
+                                        26.0,
+                                        Stroke::new(2.0_f32, palette.border_accent),
                                     );
                                 } else if resp.hovered() {
                                     ui.painter().circle_stroke(
                                         center,
-                                        26.5,
-                                        Stroke::new(1.6_f32, palette.border_accent),
+                                        26.0,
+                                        Stroke::new(1.4_f32, palette.accent_violet),
                                     );
                                 }
 
@@ -886,7 +877,7 @@ impl SettingsDialogState {
                     ui.add_space(7.0);
                     ui.horizontal(|ui| {
                         ui.label("Kích thước Avatar:");
-                        ui.add(Slider::new(&mut self.draft.pet_size, 64..=160).suffix(" px"));
+                        ui.add(Slider::new(&mut self.draft.pet_size, 56..=140).suffix(" px"));
                     });
                 });
 
@@ -965,16 +956,16 @@ impl SettingsDialogState {
                                 );
                                 if SpriteManager::is_wlop_skin(&self.draft.pet_skin) {
                                     ui.painter().circle_filled(
-                                        rect.center(),
-                                        64.0,
-                                        Color32::from_rgba_unmultiplied(116, 198, 255, 36),
+                                        Pos2::new(rect.center().x, rect.center().y + 2.5),
+                                        60.0,
+                                        Color32::from_rgba_unmultiplied(12, 10, 20, 62),
                                     );
                                     ui.painter().circle_stroke(
                                         rect.center(),
-                                        58.0,
+                                        59.5,
                                         Stroke::new(
-                                            1.8_f32,
-                                            Color32::from_rgba_unmultiplied(238, 248, 255, 196),
+                                            1.6_f32,
+                                            Color32::from_rgba_unmultiplied(255, 246, 252, 205),
                                         ),
                                     );
                                 }
@@ -1105,15 +1096,9 @@ fn tab_button(
 ) {
     let selected = *active == target;
     let fill = if selected {
-        if palette.is_dark {
-            Color32::from_rgba_unmultiplied(64, 152, 255, 232)
-        } else {
-            Color32::from_rgb(24, 126, 246)
-        }
-    } else if palette.is_dark {
-        Color32::from_rgba_unmultiplied(18, 30, 56, 188)
+        palette.primary_fill()
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
+        palette.btn_fill()
     };
     let fg = if selected {
         Color32::WHITE
@@ -1121,11 +1106,9 @@ fn tab_button(
         palette.text_primary
     };
     let stroke = if selected {
-        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 145))
-    } else if palette.is_dark {
-        Stroke::new(0.95_f32, Color32::from_rgba_unmultiplied(206, 232, 255, 76))
+        Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(255, 244, 250, 82))
     } else {
-        Stroke::new(1.0_f32, palette.border)
+        Stroke::new(0.95_f32, palette.btn_rim())
     };
     if ui
         .add(
@@ -1555,7 +1538,7 @@ impl HistoryDialogState {
 }
 
 // ============================================================================
-// 3. Quick Input Translation Dialog
+// 3. Interactive Quick Lookup & Translator Dialog (Việt ↔ Anh)
 // ============================================================================
 
 /// Actions emitted by [`QuickInputState::render`].
@@ -1566,16 +1549,31 @@ pub enum QuickInputAction {
         source_lang: String,
         target_lang: String,
     },
+    CopyText(String),
+    Speak {
+        text: String,
+        lang: String,
+        audio_url: String,
+    },
+    ToggleFavorite(i64),
     Close,
 }
 
-/// Fast popup dialog for typing or pasting text directly with language swap & `Ctrl+Enter`.
+/// Interactive popup for looking up Vietnamese → English (and English → Vietnamese / Auto) words
+/// or multi-line sentences with live inline results, IPA, TTS pronunciation, alternatives, and copy.
 #[derive(Debug, Clone)]
 pub struct QuickInputState {
     pub open: bool,
     pub text: String,
     pub source_lang: String,
     pub target_lang: String,
+    pub loading: bool,
+    pub last_result: Option<TranslationResult>,
+    pub last_history_id: Option<i64>,
+    pub last_favorite: bool,
+    pub last_error: Option<String>,
+    pub show_more_langs: bool,
+    copied_notice_secs: f32,
     focus_requested: bool,
 }
 
@@ -1586,9 +1584,10 @@ impl Default for QuickInputState {
 }
 
 impl QuickInputState {
-    /// Creates a closed [`QuickInputState`] targeting `primary_lang`.
+    /// Creates a closed [`QuickInputState`] defaulting to **Việt → Anh** (`vi → en`) so the
+    /// user can open it and immediately search Vietnamese words/phrases into English.
     pub fn new(primary_lang: &str) -> Self {
-        let target = if primary_lang.trim().is_empty() {
+        let src = if primary_lang.trim().is_empty() || primary_lang.eq_ignore_ascii_case("en") {
             "vi".to_string()
         } else {
             primary_lang.trim().to_string()
@@ -1596,16 +1595,49 @@ impl QuickInputState {
         Self {
             open: false,
             text: String::new(),
-            source_lang: "auto".to_string(),
-            target_lang: target,
+            source_lang: src,
+            target_lang: "en".to_string(),
+            loading: false,
+            last_result: None,
+            last_history_id: None,
+            last_favorite: false,
+            last_error: None,
+            show_more_langs: false,
+            copied_notice_secs: 0.0,
             focus_requested: false,
         }
     }
 
-    /// Opens the quick-input popup and requests keyboard focus on the editor.
+    /// Opens the interactive lookup popup and focuses the input box right away.
     pub fn open_fresh(&mut self) {
         self.open = true;
         self.focus_requested = true;
+    }
+
+    /// Marks an active lookup request as loading.
+    pub fn set_loading(&mut self) {
+        self.loading = true;
+        self.last_error = None;
+    }
+
+    /// Populates the inline result area with a completed translation or error.
+    pub fn set_result(&mut self, result: TranslationResult, history_id: Option<i64>) {
+        self.loading = false;
+        if let Some(err) = result.error.clone() {
+            self.last_error = Some(err);
+            return;
+        }
+        self.last_error = None;
+        self.last_result = Some(result);
+        self.last_history_id = history_id;
+        self.last_favorite = false;
+    }
+
+    /// Synchronizes favorite status if the displayed lookup matches `history_id`.
+    pub fn set_favorite(&mut self, history_id: i64, favorite: bool) {
+        if self.last_history_id == Some(history_id) {
+            self.last_favorite = favorite;
+        }
     }
 
     /// Smartly swaps source and target languages (handling `auto` sensibly).
@@ -1623,7 +1655,13 @@ impl QuickInputState {
         }
     }
 
-    /// Renders the Quick-Input dialog and emits [`QuickInputAction`]s.
+    /// Sets an explicit language pair (`src -> tgt`).
+    pub fn set_direction(&mut self, src: &str, tgt: &str) {
+        self.source_lang = src.to_string();
+        self.target_lang = tgt.to_string();
+    }
+
+    /// Renders the interactive Quick Lookup dialog and emits [`QuickInputAction`]s.
     pub fn render(
         &mut self,
         ctx: &Context,
@@ -1635,73 +1673,66 @@ impl QuickInputState {
             return actions;
         }
 
+        let dt = ctx.input(|i| {
+            if i.unstable_dt > 0.0 && i.unstable_dt < 0.25 {
+                i.unstable_dt
+            } else {
+                1.0 / 60.0
+            }
+        });
+        if self.copied_notice_secs > 0.0 {
+            self.copied_notice_secs = (self.copied_notice_secs - dt).max(0.0);
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+        if self.loading {
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.open = false;
             actions.push(QuickInputAction::Close);
             return actions;
         }
 
-        let ctrl_enter =
-            ctx.input(|i| i.modifiers.matches_logically(Modifiers::COMMAND) && i.key_pressed(Key::Enter))
-                || ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
+        // Plain Enter or Ctrl+Enter submits immediately; Shift+Enter inserts a real newline!
+        let enter_submit = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::NONE, Key::Enter)
+                || i.consume_key(Modifiers::COMMAND, Key::Enter)
+                || i.consume_key(Modifiers::CTRL, Key::Enter)
+        });
 
+        let mut retranslate_requested = false;
         let bg_slot = ui.painter().add(egui::Shape::Noop);
         let card_resp = Frame::NONE
             .outer_margin(Margin::same(3))
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
-                ui.set_min_width(440.0);
+                ui.set_min_width(452.0);
 
-                // Header with language picker + swap + close
-                ui.horizontal_wrapped(|ui| {
+                // 1. Cozy Header Row
+                ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("⌨ Nhập nhanh")
+                        RichText::new("📖 Tra từ & Dịch nhanh")
                             .size(16.0)
                             .strong()
                             .color(palette.text_primary),
                     );
 
-                    ComboBox::from_id_salt("pili_quick_src")
-                        .width(126.0)
-                        .selected_text(language_label(&self.source_lang))
-                        .show_ui(ui, |ui| {
-                            for &code in QUICK_SOURCE_OPTIONS {
-                                ui.selectable_value(
-                                    &mut self.source_lang,
-                                    code.to_string(),
-                                    language_label(code),
-                                );
-                            }
-                        });
-
-                    if ui
-                        .button("⇄")
-                        .on_hover_text("Đảo ngôn ngữ nguồn / đích")
-                        .clicked()
-                    {
-                        self.swap_languages();
-                    }
-
-                    ComboBox::from_id_salt("pili_quick_tgt")
-                        .width(126.0)
-                        .selected_text(language_label(&self.target_lang))
-                        .show_ui(ui, |ui| {
-                            for &code in LANG_OPTIONS {
-                                ui.selectable_value(
-                                    &mut self.target_lang,
-                                    code.to_string(),
-                                    language_label(code),
-                                );
-                            }
-                        });
-
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
-                                egui::Button::new(RichText::new("×").size(15.0).strong())
-                                    .fill(Color32::TRANSPARENT)
-                                    .stroke(Stroke::NONE),
+                                egui::Button::new(
+                                    RichText::new("×")
+                                        .size(15.0)
+                                        .color(palette.text_primary)
+                                        .strong(),
+                                )
+                                .min_size(Vec2::new(28.0, 24.0))
+                                .fill(palette.btn_fill())
+                                .stroke(Stroke::new(0.9_f32, palette.btn_rim()))
+                                .corner_radius(CornerRadius::same(11)),
                             )
+                            .on_hover_text("Đóng (ESC)")
                             .clicked()
                         {
                             self.open = false;
@@ -1710,53 +1741,449 @@ impl QuickInputState {
                     });
                 });
 
+                ui.add_space(7.0);
+
+                // 2. 1-Click Mode Pills: Việt → Anh | Anh → Việt | Tự động | ⇄ | Khác
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let is_vi_en = self.source_lang == "vi" && self.target_lang == "en";
+                    let is_en_vi = self.source_lang == "en" && self.target_lang == "vi";
+                    let is_auto = self.source_lang == "auto";
+
+                    if mode_pill_btn(ui, palette, "Việt → Anh", is_vi_en) && !is_vi_en {
+                        self.set_direction("vi", "en");
+                        retranslate_requested = true;
+                    }
+                    if mode_pill_btn(ui, palette, "Anh → Việt", is_en_vi) && !is_en_vi {
+                        self.set_direction("en", "vi");
+                        retranslate_requested = true;
+                    }
+                    if mode_pill_btn(ui, palette, "Tự động", is_auto) && !is_auto {
+                        self.set_direction("auto", "vi");
+                        retranslate_requested = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("⇄")
+                                    .size(12.5)
+                                    .color(palette.text_primary)
+                                    .strong(),
+                            )
+                            .fill(palette.btn_fill())
+                            .stroke(Stroke::new(0.9_f32, palette.btn_rim()))
+                            .corner_radius(CornerRadius::same(11)),
+                        )
+                        .on_hover_text("Đảo chiều ngôn ngữ")
+                        .clicked()
+                    {
+                        self.swap_languages();
+                        retranslate_requested = true;
+                    }
+                    let more_lbl = if self.show_more_langs {
+                        "Khác ▴"
+                    } else {
+                        "Khác ▾"
+                    };
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(more_lbl)
+                                    .size(11.6)
+                                    .color(palette.text_secondary),
+                            )
+                            .fill(palette.btn_fill())
+                            .stroke(Stroke::new(0.9_f32, palette.btn_rim()))
+                            .corner_radius(CornerRadius::same(11)),
+                        )
+                        .on_hover_text("Chọn thêm tiếng Nhật, Hàn, Trung, Pháp, Đức...")
+                        .clicked()
+                    {
+                        self.show_more_langs = !self.show_more_langs;
+                    }
+                });
+
+                if self.show_more_langs {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ComboBox::from_id_salt("pili_quick_src")
+                            .width(155.0)
+                            .selected_text(language_label(&self.source_lang))
+                            .show_ui(ui, |ui| {
+                                for &code in QUICK_SOURCE_OPTIONS {
+                                    ui.selectable_value(
+                                        &mut self.source_lang,
+                                        code.to_string(),
+                                        language_label(code),
+                                    );
+                                }
+                            });
+                        ui.label(RichText::new("→").color(palette.text_muted));
+                        ComboBox::from_id_salt("pili_quick_tgt")
+                            .width(155.0)
+                            .selected_text(language_label(&self.target_lang))
+                            .show_ui(ui, |ui| {
+                                for &code in LANG_OPTIONS {
+                                    ui.selectable_value(
+                                        &mut self.target_lang,
+                                        code.to_string(),
+                                        language_label(code),
+                                    );
+                                }
+                            });
+                    });
+                }
+
                 ui.add_space(8.0);
+
+                // 3. Input Editor (Enter submits, Shift+Enter inserts newline)
+                let hint = if self.source_lang == "vi" && self.target_lang == "en" {
+                    "Gõ từ hoặc câu tiếng Việt cần tra sang tiếng Anh... (Enter để tra • Shift+Enter xuống dòng)"
+                } else if self.source_lang == "en" && self.target_lang == "vi" {
+                    "Nhập từ hoặc đoạn tiếng Anh cần dịch sang tiếng Việt... (Enter để dịch • Shift+Enter xuống dòng)"
+                } else {
+                    "Nhập hoặc dán văn bản cần dịch... (Enter để dịch • Shift+Enter xuống dòng)"
+                };
 
                 let edit_resp = ui.add(
                     TextEdit::multiline(&mut self.text)
-                        .desired_rows(4)
+                        .desired_rows(2)
                         .desired_width(ui.available_width())
-                        .hint_text(
-                            "Nhập hoặc dán văn bản tiếng Anh / Việt... (Ctrl+Enter để dịch ngay)",
-                        ),
+                        .hint_text(hint),
                 );
                 if self.focus_requested {
                     edit_resp.request_focus();
                     self.focus_requested = false;
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(7.0);
 
+                // 4. Action Row
                 let trimmed = self.text.trim().to_string();
                 let can_submit = !trimmed.is_empty();
 
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("{} ký tự", self.text.chars().count()))
-                            .size(11.8)
+                            .size(11.5)
                             .color(palette.text_muted),
                     );
-                    if ui.add_enabled(can_submit, egui::Button::new("Xóa")).clicked() {
+                    if ui
+                        .add_enabled(
+                            can_submit || self.last_result.is_some(),
+                            egui::Button::new(
+                                RichText::new("Xóa").size(11.8).color(palette.text_secondary),
+                            )
+                            .fill(palette.btn_fill())
+                            .stroke(Stroke::new(0.85_f32, palette.btn_rim()))
+                            .corner_radius(CornerRadius::same(11)),
+                        )
+                        .clicked()
+                    {
                         self.text.clear();
+                        self.last_result = None;
+                        self.last_history_id = None;
+                        self.last_error = None;
+                        self.focus_requested = true;
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let btn_label = if self.loading {
+                            "Đang tra..."
+                        } else if self.source_lang == "vi" && self.target_lang == "en" {
+                            "Tra sang Anh (Enter)"
+                        } else {
+                            "Dịch ngay (Enter)"
+                        };
                         let submit_clicked = ui
                             .add_enabled(
-                                can_submit,
-                                primary_button(palette, "⚡ Dịch ngay (Ctrl+Enter)"),
+                                can_submit && !self.loading,
+                                primary_button(palette, btn_label),
                             )
                             .clicked();
-                        if can_submit && (submit_clicked || ctrl_enter) {
+                        if can_submit && (submit_clicked || enter_submit || retranslate_requested) {
+                            self.set_loading();
                             actions.push(QuickInputAction::Translate {
                                 text: trimmed,
                                 source_lang: self.source_lang.clone(),
                                 target_lang: self.target_lang.clone(),
                             });
-                            self.open = false;
                         }
                     });
                 });
+
+                ui.add_space(8.0);
+
+                // 5. Live Inline Result Area (stays right inside this popup!)
+                let result_max_h = (ui.available_height() - 4.0).clamp(135.0, 265.0);
+                if self.loading {
+                    subcard_frame(palette).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Đang tra từ & dịch mượt...")
+                                    .size(13.0)
+                                    .color(palette.text_secondary),
+                            );
+                        });
+                    });
+                } else if let Some(err) = self.last_error.clone() {
+                    Frame::NONE
+                        .fill(palette.danger_soft)
+                        .stroke(Stroke::new(0.95_f32, palette.danger))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                Label::new(RichText::new(err).size(12.8).color(palette.danger))
+                                    .wrap(),
+                            );
+                        });
+                } else if let Some(res) = self.last_result.clone() {
+                    subcard_frame(palette).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ScrollArea::vertical()
+                            .id_salt("pili_quick_lookup_result_scroll")
+                            .max_height(result_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                // Result header: direction + engine + quick actions
+                                ui.horizontal_wrapped(|ui| {
+                                    let pair = format!(
+                                        "{} → {}",
+                                        short_lang_tag(&res.source_lang),
+                                        short_lang_tag(&res.target_lang)
+                                    );
+                                    pill_badge(
+                                        ui,
+                                        &pair,
+                                        palette.accent_violet_soft,
+                                        palette.accent_violet,
+                                    );
+                                    let (ebg, efg, elbl) =
+                                        palette.engine_badge(&res.engine, res.from_cache);
+                                    pill_badge(ui, &elbl, ebg, efg);
+
+                                    if res.duration_ms > 0.0 && !res.from_cache {
+                                        ui.label(
+                                            RichText::new(format!("{:.0}ms", res.duration_ms))
+                                                .size(10.8)
+                                                .color(palette.text_muted),
+                                        );
+                                    }
+
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        if self.copied_notice_secs > 0.0 {
+                                            ui.label(
+                                                RichText::new("✔ Đã chép")
+                                                    .size(11.3)
+                                                    .color(palette.success)
+                                                    .strong(),
+                                            );
+                                        }
+
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Chép")
+                                                        .size(11.5)
+                                                        .color(Color32::WHITE)
+                                                        .strong(),
+                                                )
+                                                .fill(palette.primary_fill())
+                                                .stroke(Stroke::NONE)
+                                                .corner_radius(CornerRadius::same(10)),
+                                            )
+                                            .on_hover_text("Chép kết quả dịch")
+                                            .clicked()
+                                        {
+                                            self.copied_notice_secs = 1.6;
+                                            actions.push(QuickInputAction::CopyText(
+                                                res.translated_text.clone(),
+                                            ));
+                                        }
+
+                                        // Pronounce the target text when translating VI -> EN
+                                        // (so user hears the English word!), or source when EN -> VI.
+                                        let (speak_text, speak_lang, audio_url) =
+                                            if res.target_lang.eq_ignore_ascii_case("en") {
+                                                (
+                                                    res.translated_text.clone(),
+                                                    "en".to_string(),
+                                                    String::new(),
+                                                )
+                                            } else {
+                                                (
+                                                    res.source_text.clone(),
+                                                    res.source_lang.clone(),
+                                                    res.dictionary
+                                                        .as_ref()
+                                                        .map(|d| d.audio_url.clone())
+                                                        .unwrap_or_default(),
+                                                )
+                                            };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("🔊 Nghe")
+                                                        .size(11.5)
+                                                        .color(palette.text_primary),
+                                                )
+                                                .fill(palette.btn_fill())
+                                                .stroke(Stroke::new(0.85_f32, palette.btn_rim()))
+                                                .corner_radius(CornerRadius::same(10)),
+                                            )
+                                            .on_hover_text("Nghe phát âm")
+                                            .clicked()
+                                        {
+                                            actions.push(QuickInputAction::Speak {
+                                                text: speak_text,
+                                                lang: speak_lang,
+                                                audio_url,
+                                            });
+                                        }
+
+                                        if let Some(hid) = self.last_history_id {
+                                            let star_lbl =
+                                                if self.last_favorite { "★" } else { "☆" };
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(star_lbl).size(12.0).color(
+                                                            if self.last_favorite {
+                                                                palette.gold
+                                                            } else {
+                                                                palette.text_primary
+                                                            },
+                                                        ),
+                                                    )
+                                                    .fill(palette.btn_fill())
+                                                    .stroke(Stroke::new(
+                                                        0.85_f32,
+                                                        palette.btn_rim(),
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(10)),
+                                                )
+                                                .on_hover_text("Lưu vào Sổ từ yêu thích")
+                                                .clicked()
+                                            {
+                                                self.last_favorite = !self.last_favorite;
+                                                actions.push(QuickInputAction::ToggleFavorite(hid));
+                                            }
+                                        }
+                                    });
+                                });
+
+                                ui.add_space(7.0);
+
+                                // Main translated text (selectable, multi-line preserved!)
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&res.translated_text)
+                                            .size(16.5)
+                                            .strong()
+                                            .color(palette.text_primary),
+                                    )
+                                    .selectable(true)
+                                    .wrap(),
+                                );
+
+                                // Phonetic / IPA line
+                                let phonetic = res
+                                    .dictionary
+                                    .as_ref()
+                                    .map(|d| d.phonetic.trim())
+                                    .filter(|p| !p.is_empty())
+                                    .unwrap_or(res.transliteration.trim());
+                                if !phonetic.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(phonetic)
+                                            .size(12.4)
+                                            .italics()
+                                            .color(palette.accent_teal),
+                                    );
+                                }
+
+                                // Alternative word / synonym chips (super handy for VI -> EN lookup!)
+                                if !res.alternatives.is_empty() {
+                                    ui.add_space(7.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(
+                                            RichText::new("Gợi ý khác:")
+                                                .size(11.3)
+                                                .color(palette.text_muted),
+                                        );
+                                        for alt in res.alternatives.iter().take(6) {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(alt)
+                                                            .size(11.6)
+                                                            .color(palette.text_primary),
+                                                    )
+                                                    .fill(palette.chip_fill())
+                                                    .stroke(Stroke::new(
+                                                        0.85_f32,
+                                                        palette.btn_rim(),
+                                                    ))
+                                                    .corner_radius(CornerRadius::same(10)),
+                                                )
+                                                .on_hover_text("Nhấn để chép từ này")
+                                                .clicked()
+                                            {
+                                                self.copied_notice_secs = 1.6;
+                                                actions.push(QuickInputAction::CopyText(
+                                                    alt.clone(),
+                                                ));
+                                            }
+                                        }
+                                    });
+                                }
+
+                                // Compact dictionary definitions if available
+                                if let Some(dict) = &res.dictionary {
+                                    for meaning in dict.meanings.iter().take(2) {
+                                        ui.add_space(6.0);
+                                        if !meaning.part_of_speech.trim().is_empty() {
+                                            pill_badge(
+                                                ui,
+                                                meaning.part_of_speech.trim(),
+                                                palette.accent_teal_soft,
+                                                palette.accent_teal,
+                                            );
+                                            ui.add_space(2.0);
+                                        }
+                                        for (idx, def) in meaning.definitions.iter().take(2).enumerate()
+                                        {
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(format!("{}. {}", idx + 1, def))
+                                                        .size(12.2)
+                                                        .color(palette.text_secondary),
+                                                )
+                                                .selectable(true)
+                                                .wrap(),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                } else {
+                    subcard_frame(palette).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(
+                                "Mẹo: Gõ từ tiếng Việt (VD: \"tận tâm\", \"mượt mà\") rồi nhấn Enter — Pili hiện nghĩa tiếng Anh, gợi ý từ gần nghĩa & nút đọc phát âm ngay tại đây!",
+                            )
+                            .size(12.2)
+                            .color(palette.text_muted),
+                        );
+                    });
+                }
             });
 
         ui.painter().set(
@@ -1766,4 +2193,29 @@ impl QuickInputState {
 
         actions
     }
+}
+
+fn mode_pill_btn(ui: &mut Ui, palette: &ThemePalette, label: &str, active: bool) -> bool {
+    let fill = if active {
+        palette.primary_fill()
+    } else {
+        palette.btn_fill()
+    };
+    let fg = if active {
+        Color32::WHITE
+    } else {
+        palette.text_primary
+    };
+    let stroke = if active {
+        Stroke::new(0.85_f32, Color32::from_rgba_unmultiplied(255, 244, 250, 78))
+    } else {
+        Stroke::new(0.85_f32, palette.btn_rim())
+    };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(12.0).color(fg).strong())
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(12)),
+    )
+    .clicked()
 }

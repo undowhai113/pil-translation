@@ -186,6 +186,17 @@ pub fn parse_google_response(
             if let Some(arr) = seg.as_array() {
                 if let Some(part) = arr.first().and_then(Value::as_str) {
                     translated.push_str(part);
+                    // Preserve explicit newlines present at the end of the source segment
+                    // if Google GTX omitted them on the translated segment.
+                    if let Some(src_part) = arr.get(1).and_then(Value::as_str) {
+                        let src_nl = src_part.chars().rev().take_while(|&c| c == '\n').count();
+                        let tr_nl = part.chars().rev().take_while(|&c| c == '\n').count();
+                        if src_nl > tr_nl {
+                            for _ in 0..(src_nl - tr_nl) {
+                                translated.push('\n');
+                            }
+                        }
+                    }
                 }
                 // `dt=rm` appends a trailing segment whose index 2 (target) or 3 (source)
                 // contains romanization / transliteration.
@@ -304,7 +315,15 @@ pub fn parse_google_clients5_response(
         }
     }
 
-    let translated_nfc: String = translated_parts.join("").trim().nfc().collect();
+    let joined = if translated_parts.len() > 1
+        && original_text.contains('\n')
+        && !translated_parts.iter().any(|p| p.contains('\n'))
+    {
+        translated_parts.join("\n")
+    } else {
+        translated_parts.join("")
+    };
+    let translated_nfc: String = joined.trim().nfc().collect();
     if translated_nfc.is_empty() {
         return Err("Google clients5 returned empty translation".to_string());
     }
@@ -347,5 +366,34 @@ fn normalize_google_detected(lang: &str) -> String {
     match lang.trim().to_ascii_lowercase().as_str() {
         "zh-cn" | "zh-tw" => "zh".to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_google_response_preserves_multiline_breaks_even_when_segment_drops_newline() {
+        // Simulate Google GTX where arr[1] (source) ends with '\n' but arr[0] (translated) omitted it
+        let body = r#"[
+            [
+                ["Xin chào bạn", "Hello friend\n", null, null, 1],
+                ["Hôm nay thế nào?", "How are you today?", null, null, 1]
+            ],
+            null,
+            "en"
+        ]"#;
+        let res = parse_google_response(body, "Hello friend\nHow are you today?", "auto", "vi")
+            .expect("valid gtx json");
+        assert_eq!(res.translated_text, "Xin chào bạn\nHôm nay thế nào?");
+    }
+
+    #[test]
+    fn parse_google_clients5_preserves_multiline_parts() {
+        let body = r#"["Dòng một", "Dòng hai"]"#;
+        let res = parse_google_clients5_response(body, "Line one\nLine two", "en", "vi")
+            .expect("valid clients5 json");
+        assert_eq!(res.translated_text, "Dòng một\nDòng hai");
     }
 }

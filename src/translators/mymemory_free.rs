@@ -130,19 +130,38 @@ impl TranslatorBackend for MyMemoryFreeTranslator {
             });
         }
 
-        let chunks = split_text_chunks(text, MYMEMORY_MAX_CHUNK_CHARS);
-        let mut translated_parts: Vec<String> = Vec::with_capacity(chunks.len());
+        let normalized_input = text.replace("\r\n", "\n").replace('\r', "\n");
         let mut alternatives: Vec<String> = Vec::new();
-
-        for (idx, chunk) in chunks.iter().enumerate() {
-            let (tr, alts) = self.translate_chunk(chunk, &src_pair, &tgt).await?;
-            translated_parts.push(tr);
-            if idx == 0 && chunks.len() == 1 {
-                alternatives = alts;
+        let translated_text: String = if normalized_input.contains('\n')
+            && normalized_input.lines().count() <= 12
+        {
+            let mut out_lines: Vec<String> = Vec::new();
+            for line in normalized_input.split('\n') {
+                if line.trim().is_empty() {
+                    out_lines.push(String::new());
+                    continue;
+                }
+                let chunks = split_text_chunks(line, MYMEMORY_MAX_CHUNK_CHARS);
+                let mut line_parts: Vec<String> = Vec::with_capacity(chunks.len());
+                for chunk in &chunks {
+                    let (tr, _) = self.translate_chunk(chunk, &src_pair, &tgt).await?;
+                    line_parts.push(tr);
+                }
+                out_lines.push(line_parts.join(" "));
             }
-        }
-
-        let translated_text: String = translated_parts.join("\n").trim().nfc().collect();
+            out_lines.join("\n").trim().nfc().collect()
+        } else {
+            let chunks = split_text_chunks(&normalized_input, MYMEMORY_MAX_CHUNK_CHARS);
+            let mut translated_parts: Vec<String> = Vec::with_capacity(chunks.len());
+            for (idx, chunk) in chunks.iter().enumerate() {
+                let (tr, alts) = self.translate_chunk(chunk, &src_pair, &tgt).await?;
+                translated_parts.push(tr);
+                if idx == 0 && chunks.len() == 1 {
+                    alternatives = alts;
+                }
+            }
+            translated_parts.join("\n").trim().nfc().collect()
+        };
         if translated_text.is_empty() {
             return Err("MyMemory returned empty translation".to_string());
         }

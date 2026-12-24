@@ -1978,9 +1978,9 @@ fn generate_wlop_skin(skin_name: &str, size: u32) -> HashMap<PetState, Vec<RgbaI
         .map(|(_, _, b)| *b)
         .unwrap_or(WLOP_AVATARS[0].2);
 
-    // Leave subtle outer room (radius 0.455) inside the quad so animated 60fps halos sit flush.
-    let active_img = render_circular_wlop_avatar(bytes, size, 0.455, PetState::Idle);
-    let sleep_img = render_circular_wlop_avatar(bytes, size, 0.455, PetState::Sleeping);
+    // Clean full circular portrait (radius 0.475) — zero bloated outer bubble!
+    let active_img = render_circular_wlop_avatar(bytes, size, 0.475, PetState::Idle);
+    let sleep_img = render_circular_wlop_avatar(bytes, size, 0.475, PetState::Sleeping);
     let ghost_img = apply_alpha_scale(&active_img, 0.58);
 
     let mut map = HashMap::with_capacity(PetState::all().len());
@@ -1990,7 +1990,6 @@ fn generate_wlop_skin(skin_name: &str, size: u32) -> HashMap<PetState, Vec<RgbaI
             PetState::Ghost => &ghost_img,
             _ => &active_img,
         };
-        // Two crisp frames keep frame_count >= 2 while live 60fps GPU halos animate smoothly.
         map.insert(state, vec![base.clone(), base.clone()]);
     }
     map
@@ -2007,17 +2006,16 @@ fn render_circular_wlop_avatar(
         Ok(decoded) => decoded
             .resize_exact(hi, hi, FilterType::Lanczos3)
             .to_rgba8(),
-        Err(_) => RgbaImage::from_pixel(hi, hi, Rgba([32, 46, 82, 255])),
+        Err(_) => RgbaImage::from_pixel(hi, hi, Rgba([44, 40, 62, 255])),
     };
 
     let center = hi as f32 * 0.5;
     let radius = hi as f32 * radius_frac.clamp(0.30, 0.49);
-    let rim_width = (hi as f32 * 0.022).max(1.8);
+    let rim_width = (hi as f32 * 0.012).max(1.2);
     let is_sleeping = state == PetState::Sleeping;
 
     for y in 0..hi {
         let dy = (y as f32 + 0.5) - center;
-        let norm_y = dy / radius;
         for x in 0..hi {
             let dx = (x as f32 + 0.5) - center;
             let dist = (dx * dx + dy * dy).sqrt() - radius;
@@ -2032,26 +2030,21 @@ fn render_circular_wlop_avatar(
             let mut g = px[1] as f32;
             let mut b = px[2] as f32;
 
-            // Subtle serene midnight tint when sleeping
+            // Gentle sleepy twilight tint when resting
             if is_sleeping {
-                r = r * 0.72 + 18.0 * 0.28;
-                g = g * 0.74 + 28.0 * 0.26;
-                b = b * 0.80 + 56.0 * 0.20;
+                r = r * 0.78 + 26.0 * 0.22;
+                g = g * 0.78 + 24.0 * 0.22;
+                b = b * 0.84 + 44.0 * 0.16;
             }
 
-            // Soft glassy inner rim highlight so the circular portrait pops on dark & light desktops
+            // Whisper-delicate warm pearl edge anti-alias polish (no heavy colored ring!)
             let inner_edge = -dist;
             if inner_edge < rim_width {
-                let rim_t = (1.0 - (inner_edge / rim_width).clamp(0.0, 1.0)).powf(1.3);
-                // Top-left picks up delicate starlight gold-silver; bottom-right cool sapphire
-                let warm = ((-norm_y - (dx / radius) * 0.4) * 0.5 + 0.5).clamp(0.0, 1.0);
-                let rim_r = 128.0 + 122.0 * warm;
-                let rim_g = 172.0 + 62.0 * warm;
-                let rim_b = 255.0 - 45.0 * warm;
-                let blend = rim_t * 0.52;
-                r = r * (1.0 - blend) + rim_r * blend;
-                g = g * (1.0 - blend) + rim_g * blend;
-                b = b * (1.0 - blend) + rim_b * blend;
+                let rim_t = 1.0 - (inner_edge / rim_width).clamp(0.0, 1.0);
+                let blend = rim_t * 0.14;
+                r = r * (1.0 - blend) + 255.0 * blend;
+                g = g * (1.0 - blend) + 246.0 * blend;
+                b = b * (1.0 - blend) + 252.0 * blend;
             }
 
             px[0] = r.clamp(0.0, 255.0).round() as u8;

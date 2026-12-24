@@ -273,11 +273,16 @@ fn migrate_legacy_config(cfg: &mut AppConfig) -> bool {
     if cfg.config_version >= CURRENT_CONFIG_VERSION {
         return false;
     }
-    if cfg.pet_skin == "mochi_cat" && cfg.custom_skin_dir.trim().is_empty() {
-        cfg.pet_skin = "wlop_1".to_string();
+    if cfg.config_version < 2 {
+        if cfg.pet_skin == "mochi_cat" && cfg.custom_skin_dir.trim().is_empty() {
+            cfg.pet_skin = "wlop_1".to_string();
+        }
+        cfg.pet_wander = false;
+        cfg.pet_gravity = false;
     }
-    cfg.pet_wander = false;
-    cfg.pet_gravity = false;
+    if cfg.config_version < 3 && cfg.pet_size == 96 {
+        cfg.pet_size = 74;
+    }
     cfg.config_version = CURRENT_CONFIG_VERSION;
     true
 }

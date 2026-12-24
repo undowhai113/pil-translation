@@ -565,27 +565,24 @@ fn settings_history_and_quick_input_dialogs_headless_frames() {
         });
     });
 
-    // 3. Quick Input Dialog: smart language swap + Ctrl+Enter submission
+    // 3. Interactive Quick Lookup Dialog (Việt ↔ Anh): default vi -> en, Enter submits inline, stays open, ESC closes
     let mut quick = QuickInputState::new("vi");
     quick.open_fresh();
-    assert_eq!(quick.source_lang, "auto");
-    assert_eq!(quick.target_lang, "vi");
-    quick.swap_languages();
     assert_eq!(quick.source_lang, "vi");
     assert_eq!(quick.target_lang, "en");
     quick.swap_languages();
     assert_eq!(quick.source_lang, "en");
     assert_eq!(quick.target_lang, "vi");
+    quick.set_direction("vi", "en");
 
-    quick.text = "Chúc mừng năm mới!".to_string();
-    let mut submit_in = raw_input(520.0, 280.0);
-    submit_in.modifiers = Modifiers::CTRL;
+    quick.text = "mượt mà\ndễ thương".to_string();
+    let mut submit_in = raw_input(520.0, 440.0);
     submit_in.events.push(Event::Key {
         key: Key::Enter,
         physical_key: None,
         pressed: true,
         repeat: false,
-        modifiers: Modifiers::CTRL,
+        modifiers: Modifiers::NONE,
     });
     let mut emitted = Vec::new();
     let _ = ctx.run(submit_in, |ctx| {
@@ -596,11 +593,53 @@ fn settings_history_and_quick_input_dialogs_headless_frames() {
     assert_eq!(
         emitted,
         vec![QuickInputAction::Translate {
-            text: "Chúc mừng năm mới!".to_string(),
-            source_lang: "en".to_string(),
-            target_lang: "vi".to_string(),
+            text: "mượt mà\ndễ thương".to_string(),
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
         }]
     );
+    assert!(
+        quick.open,
+        "Interactive Quick Lookup stays open so user sees inline results and can keep looking up words"
+    );
+    assert!(quick.loading);
+
+    // Populate inline result and render cleanly
+    quick.set_result(
+        TranslationResult {
+            source_text: "mượt mà\ndễ thương".to_string(),
+            translated_text: "smooth\ncute".to_string(),
+            source_lang: "vi".to_string(),
+            target_lang: "en".to_string(),
+            engine: "azure_translator".to_string(),
+            alternatives: vec!["fluid".to_string(), "adorable".to_string()],
+            ..TranslationResult::default()
+        },
+        Some(42),
+    );
+    assert!(!quick.loading);
+    let _ = ctx.run(raw_input(520.0, 440.0), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let _ = quick.render(ctx, ui, &palette);
+        });
+    });
+
+    // ESC closes cleanly
+    let mut esc_in = raw_input(520.0, 440.0);
+    esc_in.events.push(Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let mut esc_actions = Vec::new();
+    let _ = ctx.run(esc_in, |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            esc_actions = quick.render(ctx, ui, &palette);
+        });
+    });
+    assert_eq!(esc_actions, vec![QuickInputAction::Close]);
     assert!(!quick.open);
 }
 

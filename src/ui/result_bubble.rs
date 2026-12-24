@@ -337,10 +337,14 @@ impl ResultBubbleState {
                     return Vec2::new(width, measured.clamp(150.0, 468.0));
                 }
 
-                // Smart initial estimate before first layout measurement
+                // Smart initial estimate before first layout measurement (respecting explicit \n lines!)
                 let mut est_h = 118.0_f32; // header + padding + footer
-                let trans_lines =
-                    ((result.translated_text.chars().count() as f32) / 48.0).ceil().max(1.0);
+                let trans_lines = result
+                    .translated_text
+                    .lines()
+                    .map(|line| ((line.chars().count() as f32) / 48.0).ceil().max(1.0))
+                    .sum::<f32>()
+                    .max(1.0);
                 est_h += trans_lines * 24.0;
                 if self.source_expanded && !result.source_text.trim().is_empty() {
                     est_h += 54.0;
@@ -531,16 +535,8 @@ impl ResultBubbleState {
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let glass_btn_bg = if palette.is_dark {
-                                    Color32::from_rgba_unmultiplied(18, 30, 56, 186)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-                                };
-                                let glass_btn_rim = if palette.is_dark {
-                                    Color32::from_rgba_unmultiplied(206, 232, 255, 78)
-                                } else {
-                                    palette.border
-                                };
+                                let glass_btn_bg = palette.btn_fill();
+                                let glass_btn_rim = palette.btn_rim();
                                 let close_resp = ui
                                     .add(
                                         egui::Button::new(
@@ -551,7 +547,7 @@ impl ResultBubbleState {
                                         )
                                         .min_size(Vec2::new(28.0, 24.0))
                                         .fill(glass_btn_bg)
-                                        .stroke(Stroke::new(0.95_f32, glass_btn_rim))
+                                        .stroke(Stroke::new(0.9_f32, glass_btn_rim))
                                         .corner_radius(CornerRadius::same(11)),
                                     )
                                     .on_hover_text("Đóng (ESC)");
@@ -566,7 +562,7 @@ impl ResultBubbleState {
                                 }
 
                                 let pin_fill = if self.pinned {
-                                    Color32::from_rgba_unmultiplied(64, 152, 255, 224)
+                                    palette.primary_fill()
                                 } else {
                                     glass_btn_bg
                                 };
@@ -577,11 +573,11 @@ impl ResultBubbleState {
                                 };
                                 let pin_stroke = if self.pinned {
                                     Stroke::new(
-                                        1.0_f32,
-                                        Color32::from_rgba_unmultiplied(255, 255, 255, 140),
+                                        0.9_f32,
+                                        Color32::from_rgba_unmultiplied(255, 244, 250, 82),
                                     )
                                 } else {
-                                    Stroke::new(0.95_f32, glass_btn_rim)
+                                    Stroke::new(0.9_f32, glass_btn_rim)
                                 };
                                 let pin_label = if self.pinned { "Đã ghim" } else { "Ghim" };
                                 let pin_resp = ui
@@ -646,7 +642,7 @@ impl ResultBubbleState {
                                         bottom: 2,
                                     })
                                     .show(ui, |ui| {
-                                        // 2a. Hero translated text right at the top
+                                        // 2a. Hero translated text right at the top (multi-line preserved!)
                                         let translated = if result.translated_text.trim().is_empty()
                                         {
                                             "(Không có nội dung dịch)".to_string()
@@ -719,8 +715,10 @@ impl ResultBubbleState {
                                                     );
                                                 });
                                             } else {
-                                                let preview_line =
-                                                    truncate_chars(&result.source_text.replace('\n', " "), 66);
+                                                let preview_line = truncate_chars(
+                                                    &result.source_text.replace('\n', " ↵ "),
+                                                    66,
+                                                );
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
@@ -753,7 +751,7 @@ impl ResultBubbleState {
                                             );
                                         }
 
-                                        // 2d. Alternative translation Liquid Glass chips
+                                        // 2d. Alternative translation chips
                                         if !result.alternatives.is_empty() {
                                             ui.add_space(7.0);
                                             ui.horizontal_wrapped(|ui| {
@@ -762,22 +760,8 @@ impl ResultBubbleState {
                                                         .size(11.2)
                                                         .color(palette.text_muted),
                                                 );
-                                                let chip_fill = if palette.is_dark {
-                                                    Color32::from_rgba_unmultiplied(
-                                                        22, 36, 66, 194,
-                                                    )
-                                                } else {
-                                                    Color32::from_rgba_unmultiplied(
-                                                        255, 255, 255, 212,
-                                                    )
-                                                };
-                                                let chip_rim = if palette.is_dark {
-                                                    Color32::from_rgba_unmultiplied(
-                                                        198, 228, 255, 72,
-                                                    )
-                                                } else {
-                                                    palette.border
-                                                };
+                                                let chip_fill = palette.chip_fill();
+                                                let chip_rim = palette.btn_rim();
                                                 for alt in result.alternatives.iter().take(5) {
                                                     if ui
                                                         .add(
@@ -787,7 +771,7 @@ impl ResultBubbleState {
                                                                     .color(palette.text_primary),
                                                             )
                                                             .fill(chip_fill)
-                                                            .stroke(Stroke::new(0.95_f32, chip_rim))
+                                                            .stroke(Stroke::new(0.85_f32, chip_rim))
                                                             .corner_radius(CornerRadius::same(11)),
                                                         )
                                                         .on_hover_text("Nhấn để chép")
@@ -804,7 +788,7 @@ impl ResultBubbleState {
                                     });
                             });
 
-                        // Subtle Liquid Glass hairline divider
+                        // Subtle hairline divider
                         ui.add_space(6.0);
                         let (div_rect, _) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), 1.0),
@@ -812,18 +796,11 @@ impl ResultBubbleState {
                         );
                         ui.painter().line_segment(
                             [div_rect.left_center(), div_rect.right_center()],
-                            Stroke::new(
-                                1.0_f32,
-                                if palette.is_dark {
-                                    Color32::from_rgba_unmultiplied(210, 232, 255, 42)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(150, 178, 218, 96)
-                                },
-                            ),
+                            Stroke::new(1.0_f32, palette.divider_color()),
                         );
                         ui.add_space(6.0);
 
-                        // 3. Sleek Compact Liquid Glass Footer Action Bar
+                        // 3. Sleek Compact Footer Action Bar
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(5.5, 5.0);
 
@@ -866,18 +843,14 @@ impl ResultBubbleState {
                                     palette.text_primary
                                 };
                                 let star_fill = if favorite {
-                                    Color32::from_rgba_unmultiplied(116, 86, 28, 178)
-                                } else if palette.is_dark {
-                                    Color32::from_rgba_unmultiplied(18, 30, 56, 188)
+                                    Color32::from_rgba_unmultiplied(116, 86, 36, 168)
                                 } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 212)
+                                    palette.btn_fill()
                                 };
                                 let star_rim = if favorite {
-                                    Color32::from_rgba_unmultiplied(254, 218, 112, 155)
-                                } else if palette.is_dark {
-                                    Color32::from_rgba_unmultiplied(206, 232, 255, 76)
+                                    Color32::from_rgba_unmultiplied(254, 216, 130, 140)
                                 } else {
-                                    palette.border
+                                    palette.btn_rim()
                                 };
                                 if ui
                                     .add(
@@ -885,7 +858,7 @@ impl ResultBubbleState {
                                             RichText::new(star_label).size(11.8).color(star_color),
                                         )
                                         .fill(star_fill)
-                                        .stroke(Stroke::new(0.95_f32, star_rim))
+                                        .stroke(Stroke::new(0.9_f32, star_rim))
                                         .corner_radius(CornerRadius::same(11)),
                                     )
                                     .on_hover_text("Lưu vào Sổ từ yêu thích")
@@ -950,7 +923,7 @@ impl ResultBubbleState {
                 }
             });
 
-        // Commit genuine multi-layer Liquid Glass optical crystal slab behind card content
+        // Commit soft frosted glass slab behind card content
         let card_rect = card_resp.response.rect;
         ui.painter().set(
             bg_slot,
@@ -1004,16 +977,6 @@ impl ResultBubbleState {
                 palette.accent_violet,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let glass_btn_bg = if palette.is_dark {
-                    Color32::from_rgba_unmultiplied(18, 30, 56, 186)
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-                };
-                let glass_btn_rim = if palette.is_dark {
-                    Color32::from_rgba_unmultiplied(206, 232, 255, 78)
-                } else {
-                    palette.border
-                };
                 let close_resp = ui
                     .add(
                         egui::Button::new(
@@ -1023,8 +986,8 @@ impl ResultBubbleState {
                                 .strong(),
                         )
                         .min_size(Vec2::new(28.0, 24.0))
-                        .fill(glass_btn_bg)
-                        .stroke(Stroke::new(0.95_f32, glass_btn_rim))
+                        .fill(palette.btn_fill())
+                        .stroke(Stroke::new(0.9_f32, palette.btn_rim()))
                         .corner_radius(CornerRadius::same(11)),
                     )
                     .on_hover_text("Đóng (ESC)");
@@ -1058,7 +1021,7 @@ impl ResultBubbleState {
     }
 }
 
-/// Renders a sleek animated 60fps Liquid Glass shimmer loading bar inside the compact docked popover.
+/// Renders a gentle animated 60fps pastel shimmer loading bar inside the compact docked popover.
 fn render_shimmer_loading(ui: &mut Ui, palette: &ThemePalette, t: f32, source_preview: &str) {
     ui.horizontal(|ui| {
         ui.spinner();
@@ -1082,13 +1045,13 @@ fn render_shimmer_loading(ui: &mut Ui, palette: &ThemePalette, t: f32, source_pr
         let (rect, _) = ui.allocate_exact_size(bar_size, Sense::hover());
         let painter = ui.painter();
         let base_col = if palette.is_dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 20)
+            Color32::from_rgba_unmultiplied(255, 245, 252, 20)
         } else {
-            Color32::from_rgba_unmultiplied(190, 212, 240, 150)
+            Color32::from_rgba_unmultiplied(216, 206, 232, 150)
         };
         painter.rect_filled(rect, CornerRadius::same(5), base_col);
 
-        // Smooth sweeping Liquid Glass ice-white specular wave
+        // Smooth sweeping soft sakura-lavender wave
         let phase = ((t * 1.35 + idx as f32 * 0.22).fract() * 1.4) - 0.2;
         let hi_w = rect.width() * 0.36;
         let hi_x = rect.left() + phase * rect.width();
@@ -1097,9 +1060,9 @@ fn render_shimmer_loading(ui: &mut Ui, palette: &ThemePalette, t: f32, source_pr
                 .intersect(rect);
         if hi_rect.width() > 1.0 {
             let hi_col = if palette.is_dark {
-                Color32::from_rgba_unmultiplied(166, 224, 255, 130)
+                Color32::from_rgba_unmultiplied(238, 154, 192, 118)
             } else {
-                Color32::from_rgba_unmultiplied(72, 160, 255, 105)
+                Color32::from_rgba_unmultiplied(228, 118, 162, 105)
             };
             painter.rect_filled(hi_rect, CornerRadius::same(5), hi_col);
         }
@@ -1117,22 +1080,14 @@ fn compact_footer_btn(
     primary: bool,
 ) -> bool {
     let fill = if primary {
-        if palette.is_dark {
-            Color32::from_rgba_unmultiplied(64, 152, 255, 236)
-        } else {
-            Color32::from_rgb(24, 126, 246)
-        }
-    } else if palette.is_dark {
-        Color32::from_rgba_unmultiplied(18, 30, 56, 188)
+        palette.primary_fill()
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 212)
+        palette.btn_fill()
     };
     let rim = if primary {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 145)
-    } else if palette.is_dark {
-        Color32::from_rgba_unmultiplied(206, 232, 255, 76)
+        Color32::from_rgba_unmultiplied(255, 244, 250, 78)
     } else {
-        palette.border
+        palette.btn_rim()
     };
     let fg = if primary {
         Color32::WHITE
@@ -1142,7 +1097,7 @@ fn compact_footer_btn(
     ui.add(
         egui::Button::new(RichText::new(label).size(11.8).color(fg).strong())
             .fill(fill)
-            .stroke(Stroke::new(0.95_f32, rim))
+            .stroke(Stroke::new(0.9_f32, rim))
             .corner_radius(CornerRadius::same(11)),
     )
     .on_hover_text(tooltip)
@@ -1156,140 +1111,114 @@ fn render_dictionary_card(
     source_lang: &str,
     actions: &mut Vec<BubbleAction>,
 ) {
-    let dict_bg = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(16, 27, 50, 186)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 206)
-    };
-    let dict_rim = if palette.is_dark {
-        Color32::from_rgba_unmultiplied(198, 228, 255, 68)
-    } else {
-        Color32::from_rgba_unmultiplied(166, 198, 236, 185)
-    };
-    let dict_resp = Frame::NONE
-        .fill(dict_bg)
-        .stroke(Stroke::new(1.0_f32, dict_rim))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::same(11))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+    let dict_resp = subcard_frame(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
 
-            ui.horizontal_wrapped(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(&dict.word)
+                    .size(15.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            if !dict.phonetic.trim().is_empty() {
                 ui.label(
-                    RichText::new(&dict.word)
-                        .size(15.5)
-                        .strong()
-                        .color(palette.text_primary),
+                    RichText::new(&dict.phonetic)
+                        .size(13.0)
+                        .color(palette.accent_teal),
                 );
-                if !dict.phonetic.trim().is_empty() {
-                    ui.label(
-                        RichText::new(&dict.phonetic)
-                            .size(13.0)
-                            .color(palette.accent_teal),
-                    );
-                }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("🔊").size(12.2).color(Color32::WHITE))
-                            .fill(palette.accent_violet_soft)
-                            .stroke(Stroke::new(
-                                0.9_f32,
-                                Color32::from_rgba_unmultiplied(255, 255, 255, 96),
-                            ))
-                            .corner_radius(CornerRadius::same(10)),
-                    )
-                    .on_hover_text("Nghe phát âm chuẩn")
-                    .clicked()
-                {
-                    actions.push(BubbleAction::Speak {
-                        text: dict.word.clone(),
-                        lang: source_lang.to_string(),
-                        audio_url: dict.audio_url.clone(),
-                    });
-                }
-            });
-
-            for meaning in dict.meanings.iter().take(4) {
-                ui.add_space(5.0);
-                if !meaning.part_of_speech.trim().is_empty() {
-                    pill_badge(
-                        ui,
-                        meaning.part_of_speech.trim(),
-                        palette.accent_teal_soft,
-                        palette.accent_teal,
-                    );
-                    ui.add_space(2.0);
-                }
-
-                for (idx, def) in meaning.definitions.iter().take(3).enumerate() {
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("{}. {}", idx + 1, def))
-                                .size(12.8)
-                                .color(palette.text_primary),
-                        )
-                        .selectable(true)
-                        .wrap(),
-                    );
-                }
-
-                for ex in meaning.examples.iter().take(2) {
-                    ui.add(
-                        Label::new(
-                            RichText::new(format!("   \"{ex}\""))
-                                .size(12.0)
-                                .italics()
-                                .color(palette.text_muted),
-                        )
-                        .selectable(true)
-                        .wrap(),
-                    );
-                }
-
-                if !meaning.synonyms.is_empty() {
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Đồng nghĩa:")
-                                .size(11.3)
-                                .color(palette.text_muted),
-                        );
-                        let syn_fill = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(24, 38, 70, 198)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 215)
-                        };
-                        let syn_rim = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(198, 228, 255, 68)
-                        } else {
-                            palette.border
-                        };
-                        for syn in meaning.synonyms.iter().take(5) {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(syn)
-                                            .size(11.3)
-                                            .color(palette.accent_violet),
-                                    )
-                                    .fill(syn_fill)
-                                    .stroke(Stroke::new(0.9_f32, syn_rim))
-                                    .corner_radius(CornerRadius::same(10)),
-                                )
-                                .on_hover_text("Nhấn để chép từ đồng nghĩa")
-                                .clicked()
-                            {
-                                actions.push(BubbleAction::CopyText(syn.clone()));
-                            }
-                        }
-                    });
-                }
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("🔊").size(12.2).color(Color32::WHITE))
+                        .fill(palette.accent_violet_soft)
+                        .stroke(Stroke::new(0.85_f32, palette.btn_rim()))
+                        .corner_radius(CornerRadius::same(10)),
+                )
+                .on_hover_text("Nghe phát âm chuẩn")
+                .clicked()
+            {
+                actions.push(BubbleAction::Speak {
+                    text: dict.word.clone(),
+                    lang: source_lang.to_string(),
+                    audio_url: dict.audio_url.clone(),
+                });
             }
         });
-    decorate_liquid_glass_rect(ui.painter(), dict_resp.response.rect, 14.0, palette, 0.72);
+
+        for meaning in dict.meanings.iter().take(4) {
+            ui.add_space(5.0);
+            if !meaning.part_of_speech.trim().is_empty() {
+                pill_badge(
+                    ui,
+                    meaning.part_of_speech.trim(),
+                    palette.accent_teal_soft,
+                    palette.accent_teal,
+                );
+                ui.add_space(2.0);
+            }
+
+            for (idx, def) in meaning.definitions.iter().take(3).enumerate() {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("{}. {}", idx + 1, def))
+                            .size(12.8)
+                            .color(palette.text_primary),
+                    )
+                    .selectable(true)
+                    .wrap(),
+                );
+            }
+
+            for ex in meaning.examples.iter().take(2) {
+                ui.add(
+                    Label::new(
+                        RichText::new(format!("   \"{ex}\""))
+                            .size(12.0)
+                            .italics()
+                            .color(palette.text_muted),
+                    )
+                    .selectable(true)
+                    .wrap(),
+                );
+            }
+
+            if !meaning.synonyms.is_empty() {
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Đồng nghĩa:")
+                            .size(11.3)
+                            .color(palette.text_muted),
+                    );
+                    let syn_fill = palette.chip_fill();
+                    let syn_rim = palette.btn_rim();
+                    for syn in meaning.synonyms.iter().take(5) {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(syn)
+                                        .size(11.3)
+                                        .color(palette.accent_violet),
+                                )
+                                .fill(syn_fill)
+                                .stroke(Stroke::new(0.85_f32, syn_rim))
+                                .corner_radius(CornerRadius::same(10)),
+                            )
+                            .on_hover_text("Nhấn để chép từ đồng nghĩa")
+                            .clicked()
+                        {
+                            actions.push(BubbleAction::CopyText(syn.clone()));
+                        }
+                    }
+                });
+            }
+        }
+    });
+    decorate_liquid_glass_rect(ui.painter(), dict_resp.response.rect, 14.0, palette, 0.6);
 }
 
-/// Clean Liquid Glass overlay positioned directly over `capture_rect` showing auto-fitted translated text.
+/// Clean Soft Glass overlay positioned directly over `capture_rect` showing auto-fitted translated text.
 #[derive(Debug, Clone, Default)]
 pub struct InPlaceOverlayState {
     pub visible: bool,
@@ -1332,7 +1261,7 @@ impl InPlaceOverlayState {
         approx.clamp(11.5, 22.0)
     }
 
-    /// Renders the Liquid Glass in-place overlay. Returns `true` when closed by click or ESC.
+    /// Renders the Soft Glass in-place overlay. Returns `true` when closed by click or ESC.
     pub fn render(&mut self, ctx: &Context, ui: &mut Ui, palette: &ThemePalette) -> bool {
         if !self.visible {
             return false;
@@ -1354,16 +1283,6 @@ impl InPlaceOverlayState {
                 ui.set_min_size(ui.available_size());
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let close_bg = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(18, 30, 56, 196)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 215)
-                        };
-                        let close_rim = if palette.is_dark {
-                            Color32::from_rgba_unmultiplied(206, 232, 255, 84)
-                        } else {
-                            palette.border
-                        };
                         if ui
                             .add(
                                 egui::Button::new(
@@ -1373,8 +1292,8 @@ impl InPlaceOverlayState {
                                         .strong(),
                                 )
                                 .min_size(Vec2::new(24.0, 20.0))
-                                .fill(close_bg)
-                                .stroke(Stroke::new(0.9_f32, close_rim))
+                                .fill(palette.btn_fill())
+                                .stroke(Stroke::new(0.85_f32, palette.btn_rim()))
                                 .corner_radius(CornerRadius::same(10)),
                             )
                             .on_hover_text("Đóng lớp phủ (Click / ESC)")
