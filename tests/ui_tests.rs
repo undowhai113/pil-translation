@@ -14,10 +14,11 @@ use pili_translator::models::{
     TranslationResult,
 };
 use pili_translator::ui::{
-    apply_theme, configure_fonts, AzureTestStatus, BubbleMode, HistoryDialogState,
-    InPlaceOverlayState, LiveBoxState, PetAction, PetController, QuickInputAction,
-    QuickInputState, ResultBubbleState, SettingsDialogState, SettingsTab, SnipEvent,
-    SnipOverlayState,
+    apply_theme, apply_theme_with_opacity, configure_fonts, draw_sakura_charm, font_bold,
+    font_italic, font_regular, liquid_glass_card_with_caret_shape, paint_icon, AzureTestStatus,
+    BubbleMode, HistoryDialogState, InPlaceOverlayState, LiveBoxState, PetAction, PetController,
+    PiliIcon, QuickInputAction, QuickInputState, ResultBubbleState, SettingsDialogState,
+    SettingsTab, SnipEvent, SnipOverlayState, ThemePalette, UiThemeMode,
 };
 use tempfile::TempDir;
 
@@ -153,21 +154,133 @@ fn sprites_custom_png_and_multiframe_gif_loader() {
 
 #[test]
 fn theme_fonts_and_azure_badge_palettes() {
+    // 1. All 3 flagship modes + legacy "dark"/"light"/"atelier" compatibility
+    assert_eq!(
+        UiThemeMode::all(),
+        [
+            UiThemeMode::Obsidian,
+            UiThemeMode::Porcelain,
+            UiThemeMode::Sakura
+        ]
+    );
+    assert_eq!(UiThemeMode::from_str_lossy("obsidian"), UiThemeMode::Obsidian);
+    assert_eq!(UiThemeMode::from_str_lossy("dark"), UiThemeMode::Obsidian);
+    assert_eq!(UiThemeMode::from_str_lossy("unknown"), UiThemeMode::Obsidian);
+    assert_eq!(UiThemeMode::from_str_lossy("porcelain"), UiThemeMode::Porcelain);
+    assert_eq!(UiThemeMode::from_str_lossy("light"), UiThemeMode::Porcelain);
+    assert_eq!(UiThemeMode::from_str_lossy("sakura"), UiThemeMode::Sakura);
+    assert_eq!(UiThemeMode::from_str_lossy("atelier"), UiThemeMode::Sakura);
+
+    assert_eq!(UiThemeMode::Obsidian.as_str(), "obsidian");
+    assert_eq!(UiThemeMode::Porcelain.as_str(), "porcelain");
+    assert_eq!(UiThemeMode::Sakura.as_str(), "sakura");
+    assert_eq!(UiThemeMode::Obsidian.display_name(), "Obsidian Frost");
+    assert_eq!(UiThemeMode::Porcelain.display_name(), "Porcelain Milk");
+    assert_eq!(UiThemeMode::Sakura.display_name(), "Sakura Atelier");
+    assert_eq!(UiThemeMode::Obsidian.next(), UiThemeMode::Porcelain);
+    assert_eq!(UiThemeMode::Porcelain.next(), UiThemeMode::Sakura);
+    assert_eq!(UiThemeMode::Sakura.next(), UiThemeMode::Obsidian);
+
     let (_ctx_dark, dark) = make_ctx("dark");
     let (_ctx_light, light) = make_ctx("light");
+    let (ctx_sakura, sakura) = make_ctx("sakura");
 
+    assert_eq!(dark.mode, UiThemeMode::Obsidian);
+    assert_eq!(light.mode, UiThemeMode::Porcelain);
+    assert_eq!(sakura.mode, UiThemeMode::Sakura);
     assert!(dark.is_dark);
     assert!(!light.is_dark);
+    assert!(!sakura.is_dark);
     assert_ne!(dark.bg_surface, light.bg_surface);
+    assert_ne!(light.bg_surface, sakura.bg_surface);
+    assert_ne!(dark.bg_surface, sakura.bg_surface);
 
+    // 2. Glass opacity clamping via ThemePalette & apply_theme_with_opacity
+    let low_pal = ThemePalette::from_theme_name_and_opacity("obsidian", 0.05);
+    assert!((low_pal.glass_opacity - 0.35).abs() < f32::EPSILON);
+    let high_pal = ThemePalette::from_theme_name_and_opacity("sakura", 1.8);
+    assert!((high_pal.glass_opacity - 1.0).abs() < f32::EPSILON);
+    let applied = apply_theme_with_opacity(&ctx_sakura, "porcelain", 0.72);
+    assert_eq!(applied.mode, UiThemeMode::Porcelain);
+    assert!((applied.glass_opacity - 0.72).abs() < f32::EPSILON);
+
+    // 3. Multi-weight Vietnamese font helpers use distinct families
+    let reg = font_regular(15.0);
+    let bold = font_bold(18.0);
+    let italic = font_italic(14.0);
+    assert_ne!(reg.family, bold.family);
+    assert_ne!(reg.family, italic.family);
+    assert_ne!(bold.family, italic.family);
+
+    // 4. Engine badges across modes
     let (_, _, azure_lbl) = dark.engine_badge("azure_translator", false);
     assert_eq!(azure_lbl, "Azure F0");
     let (_, _, cache_lbl) = dark.engine_badge("azure_translator", true);
     assert_eq!(cache_lbl, "Cache ⚡");
     let (_, _, google_lbl) = light.engine_badge("google_free", false);
     assert_eq!(google_lbl, "Google Free");
-    let (_, _, ollama_lbl) = dark.engine_badge("ollama", false);
+    let (_, _, ollama_lbl) = sakura.engine_badge("ollama", false);
     assert_eq!(ollama_lbl, "Ollama AI");
+
+    // 5. All geometric vector icons, Sakura charm, and careted card shape paint cleanly
+    let all_icons = [
+        PiliIcon::Crop,
+        PiliIcon::Search,
+        PiliIcon::Clipboard,
+        PiliIcon::Waveform,
+        PiliIcon::Gear,
+        PiliIcon::Copy,
+        PiliIcon::Speaker,
+        PiliIcon::Pin,
+        PiliIcon::PinFilled,
+        PiliIcon::Star,
+        PiliIcon::StarFilled,
+        PiliIcon::Heart,
+        PiliIcon::HeartFilled,
+        PiliIcon::Close,
+        PiliIcon::Swap,
+        PiliIcon::Sparkles,
+        PiliIcon::Pause,
+        PiliIcon::Play,
+        PiliIcon::Sliders,
+        PiliIcon::Languages,
+        PiliIcon::UserAvatar,
+        PiliIcon::Keyboard,
+        PiliIcon::Plus,
+        PiliIcon::Check,
+        PiliIcon::SakuraFlower,
+        PiliIcon::BrandCube,
+        PiliIcon::History,
+        PiliIcon::Eye,
+        PiliIcon::EyeOff,
+        PiliIcon::Trash,
+        PiliIcon::Layers,
+    ];
+    let _ = ctx_sakura.run(raw_input(420.0, 260.0), |ctx| {
+        CentralPanel::default().show(ctx, |ui| {
+            let p = ui.painter();
+            let card = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(360.0, 180.0));
+            p.add(liquid_glass_card_with_caret_shape(
+                card,
+                16.0,
+                Some(card.center().x),
+                &sakura,
+                1.0,
+            ));
+            for (idx, icon) in all_icons.iter().enumerate() {
+                let col = (idx % 8) as f32;
+                let row = (idx / 8) as f32;
+                paint_icon(
+                    p,
+                    Pos2::new(50.0 + col * 40.0, 60.0 + row * 34.0),
+                    16.0,
+                    *icon,
+                    sakura.icon_idle,
+                );
+            }
+            draw_sakura_charm(p, Pos2::new(340.0, 175.0), 12.0, 1.0);
+        });
+    });
 }
 
 #[test]
@@ -939,4 +1052,305 @@ fn result_bubble_close_pin_esc_and_click_outside_interactions() {
     assert!(!bubble.is_visible());
     assert!(blur_actions.contains(&BubbleAction::Close));
 }
+
+#[test]
+fn three_mode_pet_dock_orientations_and_headless_render() {
+    let screen = ScreenRect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+
+    for (theme_name, expected_mode, expect_vertical_dock) in [
+        ("obsidian", UiThemeMode::Obsidian, false),
+        ("porcelain", UiThemeMode::Porcelain, false),
+        ("sakura", UiThemeMode::Sakura, true),
+    ] {
+        let cfg = AppConfig {
+            theme: theme_name.to_string(),
+            glass_opacity: 0.88,
+            pet_skin: "wlop_1".to_string(),
+            pet_size: 74,
+            ..AppConfig::default()
+        };
+        let mut pet = PetController::new(&cfg);
+        assert_eq!(pet.theme_mode(), expected_mode);
+
+        // Closed dock stays compact
+        pet.quick_bar_open = false;
+        let closed_sz = pet.window_size();
+        assert!(closed_sz.x <= 130.0 && closed_sz.y <= 130.0);
+
+        // Opened 5-icon capsule dock: horizontal on Obsidian/Porcelain, vertical on Sakura
+        pet.quick_bar_open = true;
+        for _ in 0..25 {
+            let _ = pet.tick(0.016, screen);
+        }
+        let open_sz = pet.window_size();
+        if expect_vertical_dock {
+            assert!(
+                open_sz.y > open_sz.x,
+                "Sakura vertical dock should be taller than wide, got {open_sz:?}"
+            );
+            assert!(open_sz.y >= 190.0);
+        } else {
+            assert!(
+                open_sz.x > open_sz.y,
+                "{theme_name} horizontal dock should be wider than tall, got {open_sz:?}"
+            );
+            assert!(open_sz.x >= 260.0);
+        }
+
+        // Dynamic set_theme switches mode cleanly at runtime
+        pet.set_theme("sakura", 0.92);
+        assert_eq!(pet.theme_mode(), UiThemeMode::Sakura);
+        pet.set_theme(theme_name, 0.88);
+        assert_eq!(pet.theme_mode(), expected_mode);
+
+        let (ctx, _) = make_ctx(theme_name);
+        let _ = ctx.run(raw_input(open_sz.x + 20.0, open_sz.y + 20.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = pet.render(ctx, ui, screen);
+            });
+        });
+    }
+}
+
+#[test]
+fn three_mode_popover_lookup_settings_and_live_bar_headless() {
+    use pili_translator::ui::BubbleAction;
+
+    let dict_result = TranslationResult {
+        source_text: "tận tâm".to_string(),
+        translated_text: "dedicated".to_string(),
+        source_lang: "vi".to_string(),
+        target_lang: "en".to_string(),
+        engine: "azure_translator".to_string(),
+        transliteration: "/ˈded.ɪ.keɪ.tɪd/".to_string(),
+        dictionary: Some(DictionaryEntry {
+            word: "dedicated".to_string(),
+            phonetic: "/ˈded.ɪ.keɪ.tɪd/".to_string(),
+            audio_url: String::new(),
+            meanings: vec![DictionaryMeaning {
+                part_of_speech: "adj.".to_string(),
+                definitions: vec![
+                    "Hết lòng, tận tụy với công việc hoặc lý tưởng.".to_string(),
+                    "Chuyên dụng, dành riêng cho một mục đích.".to_string(),
+                ],
+                examples: vec![
+                    "She is deeply dedicated to her craft.".to_string(),
+                    "Cô ấy vô cùng tận tâm với nghề của mình.".to_string(),
+                ],
+                synonyms: vec![
+                    "devoted".to_string(),
+                    "wholehearted".to_string(),
+                    "committed".to_string(),
+                ],
+            }],
+        }),
+        from_cache: false,
+        is_code: false,
+        duration_ms: 48.0,
+        alternatives: vec!["devoted".to_string(), "committed".to_string()],
+        error: None,
+    };
+
+    let multiline_popover = TranslationResult {
+        source_text: "Fluid desktop companion.\nKeeps every line break clean and readable."
+            .to_string(),
+        translated_text:
+            "Trợ lý màn hình gọn gàng, dễ thương.\nGiữ nguyên từng dòng xuống hàng rõ ràng."
+                .to_string(),
+        source_lang: "en".to_string(),
+        target_lang: "vi".to_string(),
+        engine: "azure_translator".to_string(),
+        ..TranslationResult::default()
+    };
+
+    let capture_rect = ScreenRect {
+        x: 160,
+        y: 220,
+        width: 420,
+        height: 60,
+    };
+
+    for theme_name in ["obsidian", "porcelain", "sakura"] {
+        let (ctx, palette) = make_ctx(theme_name);
+
+        // 1. Docked Popover (incl. Sakura upward caret + icon-only footer) + Pin/Close clicks
+        let mut bubble = ResultBubbleState::new();
+        bubble.show_result(multiline_popover.clone(), Some(7), false, Some(capture_rect));
+        for _ in 0..8 {
+            let _ = ctx.run(raw_input(520.0, 260.0), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let _ = bubble.render(ctx, ui, &palette);
+                });
+            });
+        }
+        assert!(bubble.pin_button_rect().is_some());
+        assert!(bubble.close_button_rect().is_some());
+
+        // Dictionary mode renders cleanly across all 3 themes too
+        bubble.show_result(dict_result.clone(), Some(8), true, Some(capture_rect));
+        let _ = ctx.run(raw_input(520.0, 460.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = bubble.render(ctx, ui, &palette);
+            });
+        });
+
+        // ESC closes popover across all 3 themes
+        let mut esc_in = raw_input(520.0, 460.0);
+        esc_in.events.push(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let mut esc_out = Vec::new();
+        let _ = ctx.run(esc_in, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                esc_out = bubble.render(ctx, ui, &palette);
+            });
+        });
+        assert!(esc_out.contains(&BubbleAction::Close));
+
+        // 2. Spotlight Quick Lookup: VI -> EN default, Shift+Enter newline, Enter submit, ESC close
+        let mut quick = QuickInputState::new("vi");
+        quick.open_fresh();
+        assert_eq!(quick.source_lang, "vi");
+        assert_eq!(quick.target_lang, "en");
+        quick.text = "tận tâm".to_string();
+
+        // Warm-up frame so the search TextEdit gains focus
+        let _ = ctx.run(raw_input(560.0, 490.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = quick.render(ctx, ui, &palette);
+            });
+        });
+
+        // Shift+Enter must NOT submit; it passes through to TextEdit::multiline to insert a newline
+        let mut shift_enter_in = raw_input(560.0, 490.0);
+        shift_enter_in.events.push(Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        });
+        let mut shift_actions = Vec::new();
+        let _ = ctx.run(shift_enter_in, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                shift_actions = quick.render(ctx, ui, &palette);
+            });
+        });
+        assert!(
+            shift_actions.is_empty(),
+            "{theme_name}: Shift+Enter must NOT submit Quick Lookup"
+        );
+        assert!(
+            quick.text.contains('\n'),
+            "{theme_name}: Shift+Enter should insert a newline into focused TextEdit, got {:?}",
+            quick.text
+        );
+        assert!(quick.open);
+
+        // Plain Enter submits inline without stray newline & keeps dialog open
+        quick.text = "tận tâm".to_string();
+        let mut enter_in = raw_input(560.0, 490.0);
+        enter_in.events.push(Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let mut enter_actions = Vec::new();
+        let _ = ctx.run(enter_in, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                enter_actions = quick.render(ctx, ui, &palette);
+            });
+        });
+        assert_eq!(
+            enter_actions,
+            vec![QuickInputAction::Translate {
+                text: "tận tâm".to_string(),
+                source_lang: "vi".to_string(),
+                target_lang: "en".to_string(),
+            }]
+        );
+        assert!(quick.open);
+
+        // Render rich dictionary + bilingual quote across all 3 themes
+        quick.set_result(dict_result.clone(), Some(99));
+        let _ = ctx.run(raw_input(560.0, 490.0), |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                let _ = quick.render(ctx, ui, &palette);
+            });
+        });
+
+        // ESC closes Quick Lookup cleanly
+        let mut q_esc = raw_input(560.0, 490.0);
+        q_esc.events.push(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let mut q_esc_actions = Vec::new();
+        let _ = ctx.run(q_esc, |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                q_esc_actions = quick.render(ctx, ui, &palette);
+            });
+        });
+        assert_eq!(q_esc_actions, vec![QuickInputAction::Close]);
+        assert!(!quick.open);
+
+        // 3. 2-Column Settings Studio: all 4 tabs + 3-theme switch + WLOP gallery + Azure F0 quota bar
+        let cfg = AppConfig {
+            theme: theme_name.to_string(),
+            glass_opacity: 0.88,
+            azure_translator_key: "f0-demo-key".to_string(),
+            azure_chars_month: "2026-12".to_string(),
+            azure_chars_used: 142_500,
+            ..AppConfig::default()
+        };
+        let mut settings = SettingsDialogState::new(&cfg);
+        settings.open_with(&cfg);
+        settings.set_azure_test_result(true, "Azure F0 OK (southeastasia)");
+        for tab in [
+            SettingsTab::General,
+            SettingsTab::EnginesAndOcr,
+            SettingsTab::Pet,
+            SettingsTab::Hotkeys,
+        ] {
+            settings.active_tab = tab;
+            let _ = ctx.run(raw_input(760.0, 540.0), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let _ = settings.render(ctx, ui, &palette);
+                });
+            });
+        }
+
+        // 4. Sleek Live Subtitle Bar (active + paused) across all 3 themes
+        let mut live = LiveBoxState::new();
+        live.show();
+        live.set_subtitle(
+            "Thiết kế trở nên nhẹ nhàng khi từng chi tiết nhỏ đều nâng niu sự tập trung của bạn.",
+            "Design feels effortless when every quiet detail serves your daily focus and clarity.",
+            "azure_translator",
+        );
+        for paused in [false, true] {
+            live.paused = paused;
+            let _ = ctx.run(raw_input(780.0, 260.0), |ctx| {
+                CentralPanel::default().show(ctx, |ui| {
+                    let _ = live.render(ctx, ui, &palette);
+                });
+            });
+        }
+    }
+}
+
 

@@ -14,8 +14,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use egui::{
-    vec2, CentralPanel, Color32, ColorImage, Context, Event, Frame, Image, Margin, Pos2, Rect,
-    TextureHandle, TextureOptions, UserData, Vec2, ViewportBuilder, ViewportCommand,
+    vec2, Align2, CentralPanel, Color32, ColorImage, Context, CornerRadius, Event, FontId, Frame,
+    Image, Margin, Pos2, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, UserData, Vec2,
+    ViewportBuilder, ViewportCommand,
 };
 use image::{DynamicImage, RgbaImage};
 use serde_json::json;
@@ -27,9 +28,10 @@ use pili_translator::assets::SpriteManager;
 use pili_translator::config::ConfigManager;
 use pili_translator::models::{
     AppConfig, DictionaryEntry, DictionaryMeaning, PetState, ScreenRect, TranslationResult,
+    DEFAULT_GLASS_OPACITY,
 };
 use pili_translator::ocr::OcrManager;
-use pili_translator::platform::win32_snip::render_liquid_glass_snip_frame;
+use pili_translator::platform::win32_snip::{render_liquid_snip_frame, LiquidSnipTheme};
 use pili_translator::platform::{
     acquire_single_instance_guard, enable_windows_dpi_awareness, ScreenCapture,
 };
@@ -37,8 +39,9 @@ use pili_translator::storage::HistoryStore;
 use pili_translator::translators::TranslationManager;
 use pili_translator::tts::TtsEngine;
 use pili_translator::ui::{
-    apply_theme, configure_fonts, LiveBoxState, PetController, QuickInputState, ResultBubbleState,
-    SettingsDialogState, SettingsTab, ThemePalette,
+    apply_theme_with_opacity, configure_fonts, font_bold, font_regular, LiveBoxState,
+    PetController, QuickInputState, ResultBubbleState, SettingsDialogState, SettingsTab,
+    ThemePalette, UiThemeMode,
 };
 
 #[derive(Debug, Default)]
@@ -73,7 +76,7 @@ fn parse_cli_args() -> Result<CliArgs, String> {
             "--skin" => {
                 let val = iter
                     .next()
-                    .ok_or_else(|| "--skin requires a skin name (e.g. mochi_cat)".to_string())?;
+                    .ok_or_else(|| "--skin requires a skin name (e.g. wlop_1)".to_string())?;
                 args.skin = Some(val);
             }
             "--config" => {
@@ -122,7 +125,7 @@ OPTIONS:
     --no-hotkeys              Disable global OS hotkey & double-copy registration
     --debug                   Enable verbose debug logging
     --smoke-test              Run headless self-check across core, engines & egui UI
-    --render-previews <dir>   Export high-DPI sprite sheets & egui UI panel PNGs
+    --render-previews <dir>   Export high-DPI sprite sheets & 3-mode flagship egui UI PNGs
     -h, --help                Print this help message"
     );
 }
@@ -214,6 +217,8 @@ fn run_smoke_test(args: &CliArgs) -> Result<(), String> {
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "platform": std::env::consts::OS,
+        "theme": config.theme,
+        "glass_opacity": config.glass_opacity,
         "skin": config.pet_skin,
         "wlop_avatars": wlop_skins,
         "builtin_skins": builtin_skins,
@@ -232,7 +237,7 @@ fn run_smoke_test(args: &CliArgs) -> Result<(), String> {
 }
 
 /// Saves high-DPI sprite sheets + key individual state PNGs for all 3 skins, then
-/// renders real `egui` UI panel screenshots (when a graphical / Xvfb display is present).
+/// renders all 9 real `egui` 3-mode flagship UI screenshots (when a graphical / Xvfb display is present).
 fn run_render_previews(out_dir: &Path) -> Result<(), String> {
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed to create preview dir {}: {e}", out_dir.display()))?;
@@ -265,10 +270,10 @@ fn run_render_previews(out_dir: &Path) -> Result<(), String> {
         }
     }
 
-    // 2. Render real egui UI panel screenshots if a graphical display (or Xvfb) is available
+    // 2. Render all 9 real 3-mode egui UI screenshots if a graphical display (or Xvfb) is available
     if has_graphical_display() {
         info!(
-            "Graphical display detected; rendering real egui UI panel PNGs to {}",
+            "Graphical display detected; rendering 9 real 3-mode egui UI PNGs to {}",
             out_dir.display()
         );
         match render_egui_ui_previews(out_dir) {
@@ -308,20 +313,22 @@ fn has_graphical_display() -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreviewSceneKind {
-    Win32LiquidSnip,
-    PetWlopDock,
-    QuickLookupViEn,
-    DockedSnipPopover,
-    ResultBubble,
-    SettingsPetGallery,
-    SettingsAzure,
-    LiveSubtitleBox,
+    ObsidianPetPopover,
+    ObsidianLookup,
+    ObsidianSettings,
+    PorcelainPetPopover,
+    PorcelainLookup,
+    PorcelainSettings,
+    SakuraPetPopover,
+    SakuraLookup,
+    SakuraSnipLive,
 }
 
 struct PreviewSceneSpec {
     kind: PreviewSceneKind,
+    theme: &'static str,
     filename: &'static str,
     width: f32,
     height: f32,
@@ -329,52 +336,67 @@ struct PreviewSceneSpec {
 
 const PREVIEW_SCENES: &[PreviewSceneSpec] = &[
     PreviewSceneSpec {
-        kind: PreviewSceneKind::Win32LiquidSnip,
-        filename: "ui_win32_liquid_snip.png",
-        width: 680.0,
-        height: 400.0,
+        kind: PreviewSceneKind::ObsidianPetPopover,
+        theme: "obsidian",
+        filename: "real_a_obsidian_pet_popover.png",
+        width: 860.0,
+        height: 490.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::PetWlopDock,
-        filename: "ui_pet_wlop_dock.png",
-        width: 372.0,
-        height: 195.0,
+        kind: PreviewSceneKind::ObsidianLookup,
+        theme: "obsidian",
+        filename: "real_a_obsidian_lookup.png",
+        width: 700.0,
+        height: 540.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::QuickLookupViEn,
-        filename: "ui_quick_lookup_vi_en.png",
-        width: 520.0,
-        height: 485.0,
+        kind: PreviewSceneKind::ObsidianSettings,
+        theme: "obsidian",
+        filename: "real_a_obsidian_settings.png",
+        width: 840.0,
+        height: 610.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::DockedSnipPopover,
-        filename: "ui_docked_snip_popover.png",
-        width: 560.0,
-        height: 345.0,
+        kind: PreviewSceneKind::PorcelainPetPopover,
+        theme: "porcelain",
+        filename: "real_b_porcelain_pet_popover.png",
+        width: 860.0,
+        height: 490.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::ResultBubble,
-        filename: "ui_result_bubble.png",
-        width: 540.0,
-        height: 470.0,
+        kind: PreviewSceneKind::PorcelainLookup,
+        theme: "porcelain",
+        filename: "real_b_porcelain_lookup.png",
+        width: 700.0,
+        height: 540.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::SettingsPetGallery,
-        filename: "ui_settings_pet_gallery.png",
-        width: 740.0,
-        height: 680.0,
+        kind: PreviewSceneKind::PorcelainSettings,
+        theme: "porcelain",
+        filename: "real_b_porcelain_settings.png",
+        width: 840.0,
+        height: 610.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::SettingsAzure,
-        filename: "ui_settings_azure.png",
-        width: 740.0,
-        height: 680.0,
+        kind: PreviewSceneKind::SakuraPetPopover,
+        theme: "sakura",
+        filename: "real_c_sakura_pet_popover.png",
+        width: 860.0,
+        height: 500.0,
     },
     PreviewSceneSpec {
-        kind: PreviewSceneKind::LiveSubtitleBox,
-        filename: "ui_live_subtitle_box.png",
-        width: 620.0,
-        height: 340.0,
+        kind: PreviewSceneKind::SakuraLookup,
+        theme: "sakura",
+        filename: "real_c_sakura_lookup.png",
+        width: 700.0,
+        height: 540.0,
+    },
+    PreviewSceneSpec {
+        kind: PreviewSceneKind::SakuraSnipLive,
+        theme: "sakura",
+        filename: "real_c_sakura_snip_live.png",
+        width: 880.0,
+        height: 530.0,
     },
 ];
 
@@ -384,89 +406,59 @@ struct PreviewRendererApp {
     frame_in_scene: u32,
     screenshot_requested: bool,
     fonts_configured: bool,
+    applied_theme: Option<&'static str>,
     palette: ThemePalette,
-    win32_snip_texture: Option<TextureHandle>,
-    pet_preview: PetController,
+    sakura_snip_texture: Option<TextureHandle>,
+
+    // Real themed widget instances for all 3 flagship modes
+    pet_obsidian: PetController,
+    pet_porcelain: PetController,
+    pet_sakura: PetController,
+    popover: ResultBubbleState,
     quick_lookup: QuickInputState,
-    compact_bubble: ResultBubbleState,
-    bubble: ResultBubbleState,
-    live_box: LiveBoxState,
-    settings_pet: SettingsDialogState,
-    settings_azure: SettingsDialogState,
+    settings_obsidian: SettingsDialogState,
+    settings_porcelain: SettingsDialogState,
+    live_box_sakura: LiveBoxState,
+
     saved_paths: Vec<String>,
 }
 
 impl PreviewRendererApp {
     fn new(out_dir: PathBuf) -> Self {
-        let cfg = AppConfig {
-            azure_translator_key: "demo-azure-f0-key-2m-chars".to_string(),
-            azure_translator_region: "southeastasia".to_string(),
-            pet_skin: "wlop_1".to_string(),
-            pet_size: 74,
-            ..Default::default()
-        };
-
-        // 1. Cute Compact WLOP Pet Charm + Soft Frosted Quick-Action Pill Dock (zero giant bubble!)
-        let mut pet_preview = PetController::new(&cfg);
-        pet_preview.quick_bar_open = true;
         let fake_screen = ScreenRect {
             x: 0,
             y: 0,
             width: 1920,
             height: 1080,
         };
-        for _ in 0..35 {
-            pet_preview.tick(0.016, fake_screen);
-        }
-        let mini_avatar = pet_preview.sprites().get_mini_avatar_image(44);
 
-        // 2. Interactive Quick Lookup (Việt → Anh) sample with inline result + alternatives!
-        let mut quick_lookup = QuickInputState::new("vi");
-        quick_lookup.open_fresh();
-        quick_lookup.text = "tận tâm".to_string();
-        quick_lookup.set_result(
-            TranslationResult {
-                source_text: "tận tâm".to_string(),
-                translated_text: "dedicated".to_string(),
-                source_lang: "vi".to_string(),
-                target_lang: "en".to_string(),
-                engine: "azure_translator".to_string(),
-                transliteration: "/ˈdɛd.ɪ.keɪ.tɪd/".to_string(),
-                dictionary: Some(DictionaryEntry {
-                    word: "dedicated".to_string(),
-                    phonetic: "/ˈdɛd.ɪ.keɪ.tɪd/".to_string(),
-                    audio_url: String::new(),
-                    meanings: vec![DictionaryMeaning {
-                        part_of_speech: "adjective".to_string(),
-                        definitions: vec![
-                            "Devoted to a task or purpose; giving a lot of time and effort."
-                                .to_string(),
-                            "Wholeheartedly committed to helping others.".to_string(),
-                        ],
-                        examples: vec![],
-                        synonyms: vec![],
-                    }],
-                }),
-                from_cache: false,
-                is_code: false,
-                duration_ms: 54.0,
-                alternatives: vec![
-                    "devoted".to_string(),
-                    "wholehearted".to_string(),
-                    "conscientious".to_string(),
-                    "committed".to_string(),
-                ],
-                error: None,
-            },
-            Some(9),
-        );
+        let make_pet = |theme: &str, skin: &str| {
+            let cfg = AppConfig {
+                theme: theme.to_string(),
+                glass_opacity: DEFAULT_GLASS_OPACITY,
+                pet_skin: skin.to_string(),
+                pet_size: 74,
+                ..Default::default()
+            };
+            let mut pet = PetController::new(&cfg);
+            pet.set_theme(theme, DEFAULT_GLASS_OPACITY);
+            pet.quick_bar_open = true;
+            for _ in 0..40 {
+                pet.tick(0.016, fake_screen);
+            }
+            pet
+        };
 
-        // 3. Compact docked-below translation popover preview preserving multi-line formatting!
-        let compact_result = TranslationResult {
+        let pet_obsidian = make_pet("obsidian", "wlop_1");
+        let pet_porcelain = make_pet("porcelain", "wlop_2");
+        let pet_sakura = make_pet("sakura", "wlop_3");
+
+        // Shared docked multi-line popover showcasing preserved line breaks across all 3 modes
+        let popover_result = TranslationResult {
             source_text: "Fluid desktop companion.\nKeeps every line break clean and readable."
                 .to_string(),
             translated_text:
-                "Trợ lý màn hình gọn gàng, dễ thương.\nGiữ nguyên từng dòng xuống hàng rõ ràng, không dính chữ."
+                "Trợ lý màn hình gọn gàng, dễ thương.\nGiữ nguyên từng dòng xuống hàng rõ ràng."
                     .to_string(),
             source_lang: "en".to_string(),
             target_lang: "vi".to_string(),
@@ -475,103 +467,117 @@ impl PreviewRendererApp {
             dictionary: None,
             from_cache: false,
             is_code: false,
-            duration_ms: 68.0,
+            duration_ms: 52.0,
             alternatives: vec![],
             error: None,
         };
-        let mut compact_bubble = ResultBubbleState::new();
-        compact_bubble.set_avatar_image(mini_avatar.clone());
-        compact_bubble.show_result(
-            compact_result,
-            Some(2),
+        let mut popover = ResultBubbleState::new();
+        popover.show_result(
+            popover_result,
+            Some(1),
             false,
             Some(ScreenRect {
                 x: 24,
                 y: 20,
-                width: 480,
-                height: 62,
+                width: 440,
+                height: 60,
             }),
         );
 
-        // 4. Rich Dictionary ResultBubble sample with Vietnamese diacritics + IPA
-        let dict_entry = DictionaryEntry {
-            word: "serendipity".to_string(),
-            phonetic: "/ˌsɛr.ənˈdɪp.ɪ.ti/".to_string(),
-            audio_url: "https://api.dictionaryapi.dev/media/pronunciations/en/serendipity-us.mp3"
-                .to_string(),
-            meanings: vec![DictionaryMeaning {
-                part_of_speech: "noun".to_string(),
-                definitions: vec![
-                    "The occurrence of finding valuable or agreeable things not sought for."
-                        .to_string(),
-                    "Sự tình cờ may mắn khi phát hiện ra điều tốt đẹp ngoài mong đợi.".to_string(),
+        // Quick Lookup (Việt → Anh) with rich dictionary + bilingual quote for all 3 modes
+        let mut quick_lookup = QuickInputState::new("vi");
+        quick_lookup.open_fresh();
+        quick_lookup.set_direction("vi", "en");
+        quick_lookup.text = "tận tâm".to_string();
+        quick_lookup.set_result(
+            TranslationResult {
+                source_text: "tận tâm".to_string(),
+                translated_text: "dedicated".to_string(),
+                source_lang: "vi".to_string(),
+                target_lang: "en".to_string(),
+                engine: "azure_translator".to_string(),
+                transliteration: "/ˈded.ɪ.keɪ.tɪd/".to_string(),
+                dictionary: Some(DictionaryEntry {
+                    word: "dedicated".to_string(),
+                    phonetic: "/ˈded.ɪ.keɪ.tɪd/".to_string(),
+                    audio_url: String::new(),
+                    meanings: vec![DictionaryMeaning {
+                        part_of_speech: "adj.".to_string(),
+                        definitions: vec![
+                            "Hết lòng, tận tụy với công việc hoặc lý tưởng.".to_string(),
+                            "Chuyên dụng, dành riêng cho một mục đích.".to_string(),
+                        ],
+                        examples: vec![
+                            "She is deeply dedicated to her craft.".to_string(),
+                            "Cô ấy vô cùng tận tâm với nghề của mình.".to_string(),
+                        ],
+                        synonyms: vec![
+                            "devoted".to_string(),
+                            "wholehearted".to_string(),
+                            "committed".to_string(),
+                        ],
+                    }],
+                }),
+                from_cache: false,
+                is_code: false,
+                duration_ms: 48.0,
+                alternatives: vec![
+                    "devoted".to_string(),
+                    "wholehearted".to_string(),
+                    "committed".to_string(),
                 ],
-                examples: vec![
-                    "Meeting you at that bookshop in Đà Lạt was pure serendipity.".to_string(),
-                ],
-                synonyms: vec![
-                    "fortuity".to_string(),
-                    "providence".to_string(),
-                    "chance".to_string(),
-                ],
-            }],
-        };
+                error: None,
+            },
+            Some(9),
+        );
 
-        let sample_translation = TranslationResult {
-            source_text: "serendipity".to_string(),
-            translated_text:
-                "Sự tình cờ may mắn — khám phá bất ngờ tuyệt vời (đầy đủ dấu tiếng Việt: ă â đ ê ô ơ ư)"
-                    .to_string(),
-            source_lang: "en".to_string(),
-            target_lang: "vi".to_string(),
-            engine: "azure_translator".to_string(),
-            transliteration: "/ˌsɛr.ənˈdɪp.ɪ.ti/".to_string(),
-            dictionary: Some(dict_entry),
-            from_cache: false,
-            is_code: false,
-            duration_ms: 84.0,
-            alternatives: vec![
-                "duyên may bất ngờ".to_string(),
-                "phát hiện tình cờ".to_string(),
-            ],
-            error: None,
+        // Settings Studio — Obsidian Frost (WLOP Gallery + Azure F0 Connected)
+        let cfg_obsidian = AppConfig {
+            theme: "obsidian".to_string(),
+            glass_opacity: DEFAULT_GLASS_OPACITY,
+            azure_translator_key: "demo-azure-f0-key-2m-chars".to_string(),
+            azure_translator_region: "southeastasia".to_string(),
+            azure_chars_month: "2026-12".to_string(),
+            azure_chars_used: 142_500,
+            pet_skin: "wlop_1".to_string(),
+            pet_size: 74,
+            ..Default::default()
         };
-
-        let mut bubble = ResultBubbleState::new();
-        bubble.set_avatar_image(mini_avatar);
-        bubble.show_result(
-            sample_translation,
-            Some(1),
+        let mut settings_obsidian = SettingsDialogState::new(&cfg_obsidian);
+        settings_obsidian.open_with(&cfg_obsidian);
+        settings_obsidian.active_tab = SettingsTab::Pet;
+        settings_obsidian.set_azure_test_result(
             true,
-            Some(ScreenRect {
-                x: 120,
-                y: 120,
-                width: 320,
-                height: 90,
-            }),
+            "Azure F0 · Sẵn sàng (southeastasia)",
         );
 
-        // 5. LiveSubtitleBox sample
-        let mut live_box = LiveBoxState::new();
-        live_box.show();
-        live_box.set_subtitle(
-            "Xin chào! Khung phụ đề trực tiếp đang dịch siêu mượt 60fps với tiếng Việt sắc nét.",
-            "Hello! The live subtitle box is translating smoothly at 60fps.",
+        // Settings Studio — Porcelain Milk (2-Column Settings + Azure F0 Quota Meter)
+        let cfg_porcelain = AppConfig {
+            theme: "porcelain".to_string(),
+            glass_opacity: 0.85,
+            azure_translator_key: "demo-azure-f0-key-2m-chars".to_string(),
+            azure_translator_region: "southeastasia".to_string(),
+            azure_chars_month: "2026-12".to_string(),
+            azure_chars_used: 142_500,
+            pet_skin: "wlop_2".to_string(),
+            pet_size: 64,
+            ..Default::default()
+        };
+        let mut settings_porcelain = SettingsDialogState::new(&cfg_porcelain);
+        settings_porcelain.open_with(&cfg_porcelain);
+        settings_porcelain.active_tab = SettingsTab::Pet;
+        settings_porcelain.set_azure_test_result(
+            true,
+            "Azure F0 · Sẵn sàng (southeastasia)",
+        );
+
+        // Live Subtitle Bar — Sakura Atelier (`concept_c_snip_and_live.png`)
+        let mut live_box_sakura = LiveBoxState::new();
+        live_box_sakura.show();
+        live_box_sakura.set_subtitle(
+            "Thiết kế trở nên nhẹ nhàng khi từng chi tiết nhỏ đều nâng niu sự tập trung của bạn.",
+            "Design feels effortless when every quiet detail serves your daily focus and clarity.",
             "azure_translator",
-        );
-
-        // 6. SettingsDialog — Pet Tab showcasing 8-portrait WLOP Avatar Gallery
-        let mut settings_pet = SettingsDialogState::new(&cfg);
-        settings_pet.open_with(&cfg);
-        settings_pet.active_tab = SettingsTab::Pet;
-
-        // 7. SettingsDialog — Azure Free F0 tab
-        let mut settings_azure = SettingsDialogState::new(&cfg);
-        settings_azure.open_with(&cfg);
-        settings_azure.active_tab = SettingsTab::EnginesAndOcr;
-        settings_azure.set_azure_test_result(
-            true,
-            "Kết nối Microsoft Azure Translator Free F0 thành công (southeastasia)!",
         );
 
         Self {
@@ -580,32 +586,41 @@ impl PreviewRendererApp {
             frame_in_scene: 0,
             screenshot_requested: false,
             fonts_configured: false,
-            palette: ThemePalette::for_theme("dark"),
-            win32_snip_texture: None,
-            pet_preview,
+            applied_theme: None,
+            palette: ThemePalette::obsidian(),
+            sakura_snip_texture: None,
+            pet_obsidian,
+            pet_porcelain,
+            pet_sakura,
+            popover,
             quick_lookup,
-            compact_bubble,
-            bubble,
-            live_box,
-            settings_pet,
-            settings_azure,
+            settings_obsidian,
+            settings_porcelain,
+            live_box_sakura,
             saved_paths: Vec::new(),
         }
     }
 
-    fn ensure_win32_snip_texture(&mut self, ctx: &Context, w: usize, h: usize) -> TextureHandle {
-        if let Some(tex) = &self.win32_snip_texture {
+    fn ensure_sakura_snip_texture(
+        &mut self,
+        ctx: &Context,
+        w: usize,
+        h: usize,
+        selection: (i32, i32, i32, i32),
+    ) -> TextureHandle {
+        if let Some(tex) = &self.sakura_snip_texture {
             return tex.clone();
         }
         let mut bgra = vec![0u32; w * h];
-        render_liquid_glass_snip_frame(
+        render_liquid_snip_frame(
             &mut bgra,
             w,
             h,
-            Some((64, 146, 588, 224)),
+            Some(selection),
             (w / 2) as i32,
-            18,
+            -1,
             1.0,
+            &LiquidSnipTheme::sakura(),
         );
         let mut premul_rgba = Vec::with_capacity(w * h * 4);
         for px in bgra {
@@ -613,8 +628,8 @@ impl PreviewRendererApp {
             premul_rgba.extend_from_slice(&[r, g, b, a]);
         }
         let img = ColorImage::from_rgba_premultiplied([w, h], &premul_rgba);
-        let tex = ctx.load_texture("pili_preview_win32_snip", img, TextureOptions::LINEAR);
-        self.win32_snip_texture = Some(tex.clone());
+        let tex = ctx.load_texture("pili_preview_sakura_snip", img, TextureOptions::LINEAR);
+        self.sakura_snip_texture = Some(tex.clone());
         tex
     }
 
@@ -632,15 +647,16 @@ impl PreviewRendererApp {
         let full = RgbaImage::from_raw(w as u32, h as u32, rgba_bytes)
             .ok_or_else(|| "Failed to convert egui ColorImage to RgbaImage".to_string())?;
 
-        let pad = 24.0;
-        let target_w = (((scene.width + pad) * pixels_per_point).round() as u32)
+        let crop_x = (12.0 * pixels_per_point).round() as u32;
+        let crop_y = (12.0 * pixels_per_point).round() as u32;
+        let target_w = ((scene.width * pixels_per_point).round() as u32)
             .max(1)
-            .min(full.width());
-        let target_h = (((scene.height + pad) * pixels_per_point).round() as u32)
+            .min(full.width().saturating_sub(crop_x));
+        let target_h = ((scene.height * pixels_per_point).round() as u32)
             .max(1)
-            .min(full.height());
+            .min(full.height().saturating_sub(crop_y));
 
-        let cropped = DynamicImage::ImageRgba8(full).crop_imm(0, 0, target_w, target_h);
+        let cropped = DynamicImage::ImageRgba8(full).crop_imm(crop_x, crop_y, target_w, target_h);
         let path = self.out_dir.join(scene.filename);
         cropped
             .save(&path)
@@ -651,13 +667,12 @@ impl PreviewRendererApp {
 
 impl eframe::App for PreviewRendererApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [20.0 / 255.0, 18.0 / 255.0, 28.0 / 255.0, 1.0]
+        [16.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0, 1.0]
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         if !self.fonts_configured {
             configure_fonts(ctx);
-            self.palette = apply_theme(ctx, "dark");
             self.fonts_configured = true;
         }
 
@@ -693,10 +708,26 @@ impl eframe::App for PreviewRendererApp {
         }
 
         let scene = &PREVIEW_SCENES[self.scene_idx];
-        let backdrop = Color32::from_rgb(20, 18, 28);
+        if self.applied_theme != Some(scene.theme) {
+            self.palette = apply_theme_with_opacity(ctx, scene.theme, DEFAULT_GLASS_OPACITY);
+            self.applied_theme = Some(scene.theme);
+        }
+
+        let fake_screen = ScreenRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+
+        let outer_bg = match UiThemeMode::from_str_lossy(scene.theme) {
+            UiThemeMode::Obsidian => Color32::from_rgb(15, 20, 32),
+            UiThemeMode::Porcelain => Color32::from_rgb(238, 243, 248),
+            UiThemeMode::Sakura => Color32::from_rgb(214, 198, 218),
+        };
 
         CentralPanel::default()
-            .frame(Frame::NONE.fill(backdrop).inner_margin(Margin::same(12)))
+            .frame(Frame::NONE.fill(outer_bg).inner_margin(Margin::same(12)))
             .show(ctx, |ui| {
                 let target_rect = Rect::from_min_size(
                     Pos2::new(12.0, 12.0),
@@ -710,184 +741,410 @@ impl eframe::App for PreviewRendererApp {
                 child.set_clip_rect(target_rect);
 
                 match scene.kind {
-                    PreviewSceneKind::Win32LiquidSnip => {
-                        // Simulated bright desktop browser article underneath the native Win32
-                        // UpdateLayeredWindow(ULW_ALPHA) soft sakura snip overlay
+                    PreviewSceneKind::ObsidianPetPopover => {
+                        paint_obsidian_wallpaper(child.painter(), target_rect);
+
+                        // Top-right: real Obsidian Pet + horizontal 5-icon capsule
+                        let pet_size = self.pet_obsidian.window_size();
+                        let pet_rect = Rect::from_min_size(
+                            Pos2::new(
+                                target_rect.right() - pet_size.x - 18.0,
+                                target_rect.top() + 14.0,
+                            ),
+                            pet_size,
+                        );
+                        let mut pet_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pet_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.pet_obsidian.render(ctx, &mut pet_ui, fake_screen);
+
+                        // Center: softly highlighted source lines + docked Obsidian popover below
                         let painter = child.painter();
-                        painter.rect_filled(
-                            target_rect,
-                            egui::CornerRadius::same(12),
-                            Color32::from_rgb(248, 246, 252),
+                        let line1_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 216.0, target_rect.top() + 144.0),
+                            Vec2::new(206.0, 28.0),
                         );
-                        let chrome = Rect::from_min_size(
-                            target_rect.min,
-                            Vec2::new(target_rect.width(), 38.0),
+                        let line2_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 216.0, target_rect.top() + 174.0),
+                            Vec2::new(346.0, 28.0),
                         );
-                        painter.rect_filled(
-                            chrome,
-                            egui::CornerRadius {
-                                nw: 12,
-                                ne: 12,
-                                sw: 0,
-                                se: 0,
-                            },
-                            Color32::from_rgb(236, 232, 244),
+                        let hl = Color32::from_rgba_premultiplied(54, 64, 82, 108);
+                        painter.rect_filled(line1_rect, CornerRadius::same(5), hl);
+                        painter.rect_filled(line2_rect, CornerRadius::same(5), hl);
+                        painter.text(
+                            Pos2::new(line1_rect.left() + 8.0, line1_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "Fluid desktop companion.",
+                            font_regular(16.0),
+                            Color32::from_rgb(240, 245, 252),
                         );
                         painter.text(
-                            Pos2::new(target_rect.left() + 18.0, target_rect.top() + 19.0),
-                            egui::Align2::LEFT_CENTER,
-                            "● ● ●   docs.microsoft.com/en-us/azure/ai-services/translator",
-                            egui::FontId::proportional(12.5),
-                            Color32::from_rgb(86, 78, 108),
-                        );
-                        painter.text(
-                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 88.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Azure AI Translator — Instant Neural Translation",
-                            egui::FontId::proportional(20.0),
-                            Color32::from_rgb(36, 30, 50),
-                        );
-                        painter.text(
-                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 122.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Build fast, accurate multilingual desktop workflows with zero lag.",
-                            egui::FontId::proportional(13.5),
-                            Color32::from_rgb(92, 84, 114),
-                        );
-                        let quote_rect = Rect::from_min_max(
-                            Pos2::new(target_rect.left() + 72.0, target_rect.top() + 154.0),
-                            Pos2::new(target_rect.left() + 580.0, target_rect.top() + 216.0),
-                        );
-                        painter.rect_filled(
-                            quote_rect,
-                            egui::CornerRadius::same(8),
-                            Color32::from_rgb(246, 236, 244),
-                        );
-                        painter.text(
-                            Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 20.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Fluid desktop companion with instant flash-free screen translation.",
-                            egui::FontId::proportional(14.5),
-                            Color32::from_rgb(34, 28, 48),
-                        );
-                        painter.text(
-                            Pos2::new(quote_rect.left() + 14.0, quote_rect.top() + 44.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Native Win32 UpdateLayeredWindow keeps the live desktop 100% visible.",
-                            egui::FontId::proportional(13.5),
-                            Color32::from_rgb(76, 66, 98),
-                        );
-                        painter.text(
-                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 278.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Free F0 tier includes 2,000,000 characters per month across 100+ languages.",
-                            egui::FontId::proportional(13.5),
-                            Color32::from_rgb(88, 80, 108),
-                        );
-                        painter.text(
-                            Pos2::new(target_rect.left() + 68.0, target_rect.top() + 308.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Supports automatic language detection, bilingual dictionary IPA & instant TTS.",
-                            egui::FontId::proportional(13.5),
-                            Color32::from_rgb(88, 80, 108),
+                            Pos2::new(line2_rect.left() + 8.0, line2_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "Keeps every line break clean and readable.",
+                            font_regular(16.0),
+                            Color32::from_rgb(240, 245, 252),
                         );
 
-                        let snip_tex = self.ensure_win32_snip_texture(
-                            ctx,
-                            scene.width as usize,
-                            scene.height as usize,
+                        let pop_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 198.0, line2_rect.bottom() + 8.0),
+                            Vec2::new(452.0, 240.0),
                         );
-                        Image::new(&snip_tex).paint_at(&child, target_rect);
+                        let mut pop_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pop_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.popover.render(ctx, &mut pop_ui, &self.palette);
                     }
-                    PreviewSceneKind::PetWlopDock => {
-                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
-                        let fake_screen = ScreenRect {
-                            x: 0,
-                            y: 0,
-                            width: 1920,
-                            height: 1080,
-                        };
-                        child.add_space(24.0);
-                        let _ = self.pet_preview.render(ctx, &mut child, fake_screen);
-                    }
-                    PreviewSceneKind::QuickLookupViEn => {
-                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
-                        let inner = target_rect.shrink(10.0);
+                    PreviewSceneKind::ObsidianLookup => {
+                        paint_obsidian_wallpaper(child.painter(), target_rect);
+                        let sheet = Rect::from_center_size(
+                            target_rect.center(),
+                            Vec2::new(550.0, 475.0),
+                        );
                         let mut q_ui = child.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(inner)
+                                .max_rect(sheet)
                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                         );
                         let _ = self.quick_lookup.render(ctx, &mut q_ui, &self.palette);
                     }
-                    PreviewSceneKind::DockedSnipPopover => {
-                        // Simulated multi-line selected text on top + soft glass popover docked right below
-                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
-                        let painter = child.painter();
-                        let sel_rect = Rect::from_min_size(
-                            Pos2::new(target_rect.left() + 20.0, target_rect.top() + 18.0),
-                            Vec2::new(516.0, 62.0),
+                    PreviewSceneKind::ObsidianSettings => {
+                        paint_obsidian_wallpaper(child.painter(), target_rect);
+                        let sheet = Rect::from_center_size(
+                            target_rect.center(),
+                            Vec2::new(760.0, 540.0),
                         );
-                        painter.rect_filled(
-                            sel_rect,
-                            egui::CornerRadius::same(10),
-                            Color32::from_rgba_unmultiplied(255, 246, 252, 18),
-                        );
-                        painter.rect_stroke(
-                            sel_rect,
-                            egui::CornerRadius::same(10),
-                            egui::Stroke::new(
-                                1.4_f32,
-                                Color32::from_rgba_unmultiplied(244, 158, 190, 210),
-                            ),
-                            egui::StrokeKind::Outside,
-                        );
-                        painter.text(
-                            Pos2::new(sel_rect.left() + 14.0, sel_rect.top() + 21.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Fluid desktop companion.",
-                            egui::FontId::proportional(14.0),
-                            Color32::from_rgb(249, 246, 253),
-                        );
-                        painter.text(
-                            Pos2::new(sel_rect.left() + 14.0, sel_rect.top() + 44.0),
-                            egui::Align2::LEFT_CENTER,
-                            "Keeps every line break clean and readable.",
-                            egui::FontId::proportional(14.0),
-                            Color32::from_rgb(220, 214, 236),
-                        );
-                        let bubble_rect = Rect::from_min_size(
-                            Pos2::new(sel_rect.left(), sel_rect.bottom() + 10.0),
-                            Vec2::new(516.0, 236.0),
-                        );
-                        let mut b_ui = child.new_child(
+                        let mut s_ui = child.new_child(
                             egui::UiBuilder::new()
-                                .max_rect(bubble_rect)
+                                .max_rect(sheet)
                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                         );
-                        let _ = self.compact_bubble.render(ctx, &mut b_ui, &self.palette);
+                        let _ = self.settings_obsidian.render(ctx, &mut s_ui, &self.palette);
                     }
-                    PreviewSceneKind::ResultBubble => {
-                        paint_aurora_wallpaper(child.painter(), target_rect, 16.0);
-                        let _ = self.bubble.render(ctx, &mut child, &self.palette);
-                    }
-                    PreviewSceneKind::SettingsPetGallery => {
-                        let _ = self.settings_pet.render(ctx, &mut child, &self.palette);
-                    }
-                    PreviewSceneKind::SettingsAzure => {
-                        let _ = self.settings_azure.render(ctx, &mut child, &self.palette);
-                    }
-                    PreviewSceneKind::LiveSubtitleBox => {
-                        paint_aurora_wallpaper(child.painter(), target_rect, 14.0);
-                        let painter = child.painter();
-                        painter.text(
-                            Pos2::new(target_rect.center().x, target_rect.top() + 86.0),
-                            egui::Align2::CENTER_CENTER,
-                            "Simulated Video / Game Subtitle Area",
-                            egui::FontId::proportional(15.0),
-                            Color32::from_rgba_unmultiplied(242, 236, 252, 168),
+                    PreviewSceneKind::PorcelainPetPopover => {
+                        paint_porcelain_wallpaper(child.painter(), target_rect);
+
+                        // Top-right: real Porcelain Pet + horizontal white 5-icon capsule
+                        let pet_size = self.pet_porcelain.window_size();
+                        let pet_rect = Rect::from_min_size(
+                            Pos2::new(
+                                target_rect.right() - pet_size.x - 18.0,
+                                target_rect.top() + 14.0,
+                            ),
+                            pet_size,
                         );
-                        let _ = self.live_box.render(ctx, &mut child, &self.palette);
+                        let mut pet_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pet_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.pet_porcelain.render(ctx, &mut pet_ui, fake_screen);
+
+                        // Center: crisp pure-white simulated document card with Apple sky-blue selection
+                        let painter = child.painter();
+                        let doc_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 190.0, target_rect.top() + 128.0),
+                            Vec2::new(470.0, 128.0),
+                        );
+                        painter.rect_filled(
+                            doc_rect.translate(Vec2::new(0.0, 6.0)).expand(2.0),
+                            CornerRadius::same(14),
+                            Color32::from_rgba_unmultiplied(24, 38, 60, 18),
+                        );
+                        painter.rect_filled(doc_rect, CornerRadius::same(14), Color32::WHITE);
+                        painter.rect_stroke(
+                            doc_rect,
+                            CornerRadius::same(14),
+                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(190, 206, 224, 140)),
+                            StrokeKind::Inside,
+                        );
+
+                        let l1 = Rect::from_min_size(
+                            Pos2::new(doc_rect.left() + 30.0, doc_rect.top() + 32.0),
+                            Vec2::new(204.0, 27.0),
+                        );
+                        let l2 = Rect::from_min_size(
+                            Pos2::new(doc_rect.left() + 30.0, doc_rect.top() + 64.0),
+                            Vec2::new(344.0, 27.0),
+                        );
+                        let sel_blue = Color32::from_rgb(206, 232, 255);
+                        painter.rect_filled(l1, CornerRadius::same(4), sel_blue);
+                        painter.rect_filled(l2, CornerRadius::same(4), sel_blue);
+                        painter.text(
+                            Pos2::new(l1.left() + 6.0, l1.center().y),
+                            Align2::LEFT_CENTER,
+                            "Fluid desktop companion.",
+                            font_regular(16.0),
+                            Color32::from_rgb(24, 30, 42),
+                        );
+                        painter.text(
+                            Pos2::new(l2.left() + 6.0, l2.center().y),
+                            Align2::LEFT_CENTER,
+                            "Keeps every line break clean and readable.",
+                            font_regular(16.0),
+                            Color32::from_rgb(24, 30, 42),
+                        );
+
+                        let pop_rect = Rect::from_min_size(
+                            Pos2::new(doc_rect.left() + 18.0, l2.bottom() + 8.0),
+                            Vec2::new(440.0, 240.0),
+                        );
+                        let mut pop_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pop_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.popover.render(ctx, &mut pop_ui, &self.palette);
+                    }
+                    PreviewSceneKind::PorcelainLookup => {
+                        paint_porcelain_wallpaper(child.painter(), target_rect);
+                        let sheet = Rect::from_center_size(
+                            target_rect.center(),
+                            Vec2::new(550.0, 475.0),
+                        );
+                        let mut q_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(sheet)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.quick_lookup.render(ctx, &mut q_ui, &self.palette);
+                    }
+                    PreviewSceneKind::PorcelainSettings => {
+                        paint_porcelain_wallpaper(child.painter(), target_rect);
+                        let sheet = Rect::from_center_size(
+                            target_rect.center(),
+                            Vec2::new(760.0, 540.0),
+                        );
+                        let mut s_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(sheet)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.settings_porcelain.render(ctx, &mut s_ui, &self.palette);
+                    }
+                    PreviewSceneKind::SakuraPetPopover => {
+                        paint_sakura_wallpaper(child.painter(), target_rect);
+
+                        // Left/center: warm ivory editorial reading notes card (`concept_c_pet_and_snip_popover.png`)
+                        let painter = child.painter();
+                        let card_rect = Rect::from_min_size(
+                            Pos2::new(target_rect.left() + 116.0, target_rect.top() + 52.0),
+                            Vec2::new(430.0, 448.0),
+                        );
+                        painter.rect_filled(
+                            card_rect.translate(Vec2::new(0.0, 8.0)).expand(2.0),
+                            CornerRadius::same(16),
+                            Color32::from_rgba_unmultiplied(68, 44, 62, 26),
+                        );
+                        painter.rect_filled(
+                            card_rect,
+                            CornerRadius::same(16),
+                            Color32::from_rgb(254, 250, 245),
+                        );
+                        painter.text(
+                            Pos2::new(card_rect.left() + 34.0, card_rect.top() + 42.0),
+                            Align2::LEFT_CENTER,
+                            "READING NOTES",
+                            font_regular(11.5),
+                            Color32::from_rgb(162, 136, 134),
+                        );
+                        painter.text(
+                            Pos2::new(card_rect.left() + 34.0, card_rect.top() + 72.0),
+                            Align2::LEFT_CENTER,
+                            "Quiet Tools for Daily Focus",
+                            font_bold(22.0),
+                            Color32::from_rgb(66, 46, 52),
+                        );
+                        painter.text(
+                            Pos2::new(card_rect.left() + 34.0, card_rect.top() + 112.0),
+                            Align2::LEFT_CENTER,
+                            "Good desktop software stays gentle and light.",
+                            font_regular(14.5),
+                            Color32::from_rgb(94, 74, 80),
+                        );
+
+                        let hl1 = Rect::from_min_size(
+                            Pos2::new(card_rect.left() + 30.0, card_rect.top() + 146.0),
+                            Vec2::new(192.0, 26.0),
+                        );
+                        let hl2 = Rect::from_min_size(
+                            Pos2::new(card_rect.left() + 30.0, card_rect.top() + 176.0),
+                            Vec2::new(324.0, 26.0),
+                        );
+                        let blush_hl = Color32::from_rgb(249, 224, 220);
+                        painter.rect_filled(hl1, CornerRadius::same(4), blush_hl);
+                        painter.rect_filled(hl2, CornerRadius::same(4), blush_hl);
+                        painter.text(
+                            Pos2::new(hl1.left() + 6.0, hl1.center().y),
+                            Align2::LEFT_CENTER,
+                            "Fluid desktop companion.",
+                            font_regular(15.0),
+                            Color32::from_rgb(68, 44, 52),
+                        );
+                        painter.text(
+                            Pos2::new(hl2.left() + 6.0, hl2.center().y),
+                            Align2::LEFT_CENTER,
+                            "Keeps every line break clean and readable.",
+                            font_regular(15.0),
+                            Color32::from_rgb(68, 44, 52),
+                        );
+
+                        // Top-right: real Sakura Pet medallion + sakura charm + vertical 5-icon dock
+                        let pet_size = self.pet_sakura.window_size();
+                        let pet_rect = Rect::from_min_size(
+                            Pos2::new(
+                                target_rect.right() - pet_size.x - 24.0,
+                                target_rect.top() + 20.0,
+                            ),
+                            pet_size,
+                        );
+                        let mut pet_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pet_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.pet_sakura.render(ctx, &mut pet_ui, fake_screen);
+
+                        // Real Sakura careted blush popover docked cleanly below the highlighted lines
+                        let pop_rect = Rect::from_min_size(
+                            Pos2::new(card_rect.left() + 110.0, hl2.bottom() + 10.0),
+                            Vec2::new(436.0, 220.0),
+                        );
+                        let mut pop_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(pop_rect)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.popover.render(ctx, &mut pop_ui, &self.palette);
+                    }
+                    PreviewSceneKind::SakuraLookup => {
+                        paint_sakura_wallpaper(child.painter(), target_rect);
+                        let sheet = Rect::from_center_size(
+                            target_rect.center(),
+                            Vec2::new(550.0, 475.0),
+                        );
+                        let mut q_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(sheet)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        let _ = self.quick_lookup.render(ctx, &mut q_ui, &self.palette);
+                    }
+                    PreviewSceneKind::SakuraSnipLive => {
+                        // 1. Simulated `Quiet Design Journal` document card (`concept_c_snip_and_live.png`)
+                        let painter = child.painter();
+                        painter.rect_filled(target_rect, CornerRadius::ZERO, Color32::from_rgb(76, 66, 98));
+
+                        let app_window = Rect::from_min_max(
+                            Pos2::new(target_rect.left() + 92.0, target_rect.top() + 36.0),
+                            Pos2::new(target_rect.right() - 92.0, target_rect.bottom()),
+                        );
+                        painter.rect_filled(
+                            app_window,
+                            CornerRadius {
+                                nw: 14,
+                                ne: 14,
+                                sw: 0,
+                                se: 0,
+                            },
+                            Color32::from_rgb(200, 196, 208),
+                        );
+
+                        let sheet = Rect::from_min_max(
+                            Pos2::new(target_rect.left() + 190.0, target_rect.top() + 58.0),
+                            Pos2::new(target_rect.right() - 190.0, target_rect.bottom()),
+                        );
+                        painter.rect_filled(
+                            sheet,
+                            CornerRadius {
+                                nw: 10,
+                                ne: 10,
+                                sw: 0,
+                                se: 0,
+                            },
+                            Color32::from_rgb(252, 249, 245),
+                        );
+                        painter.text(
+                            Pos2::new(sheet.left() + 56.0, sheet.top() + 46.0),
+                            Align2::LEFT_CENTER,
+                            "Quiet Design Journal",
+                            font_bold(23.0),
+                            Color32::from_rgb(44, 36, 48),
+                        );
+                        // Subtle placeholder document lines above & below the cutout
+                        let line_col = Color32::from_rgb(220, 214, 222);
+                        for (dx, dy, lw) in [
+                            (56.0, 74.0, 340.0),
+                            (56.0, 88.0, 310.0),
+                            (56.0, 102.0, 276.0),
+                            (56.0, 304.0, 232.0),
+                            (56.0, 320.0, 214.0),
+                            (56.0, 364.0, 150.0),
+                            (56.0, 380.0, 342.0),
+                        ] {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(sheet.left() + dx, sheet.top() + dy),
+                                    Vec2::new(lw, 6.0),
+                                ),
+                                CornerRadius::same(3),
+                                line_col,
+                            );
+                        }
+
+                        // Target cutout text (matches exact Win32 snip cutout `420 × 128`!)
+                        let sel = (230i32, 186i32, 650i32, 314i32);
+                        let cutout_rect = Rect::from_min_max(
+                            Pos2::new(target_rect.left() + sel.0 as f32, target_rect.top() + sel.1 as f32),
+                            Pos2::new(target_rect.left() + sel.2 as f32, target_rect.top() + sel.3 as f32),
+                        );
+                        painter.rect_filled(cutout_rect, CornerRadius::same(2), Color32::from_rgb(255, 252, 248));
+                        painter.text(
+                            Pos2::new(cutout_rect.left() + 26.0, cutout_rect.top() + 50.0),
+                            Align2::LEFT_CENTER,
+                            "Design feels effortless when every quiet detail",
+                            FontId::proportional(16.0),
+                            Color32::from_rgb(36, 30, 42),
+                        );
+                        painter.text(
+                            Pos2::new(cutout_rect.left() + 26.0, cutout_rect.top() + 76.0),
+                            Align2::LEFT_CENTER,
+                            "serves your daily focus and clarity.",
+                            FontId::proportional(16.0),
+                            Color32::from_rgb(36, 30, 42),
+                        );
+
+                        // 2. Real Win32 UpdateLayeredWindow(ULW_ALPHA) Sakura Snip Overlay frame
+                        let snip_tex = self.ensure_sakura_snip_texture(
+                            ctx,
+                            scene.width as usize,
+                            scene.height as usize,
+                            sel,
+                        );
+                        Image::new(&snip_tex).paint_at(&child, target_rect);
+
+                        // 3. Real Sakura Live Subtitle Bar cleanly centered on 1 sleek line (760px bar + 24px shadow pad)
+                        let live_container_w = 784.0_f32;
+                        let live_left = target_rect.center().x - live_container_w * 0.5;
+                        let live_full = Rect::from_min_size(
+                            Pos2::new(live_left, target_rect.bottom() - 160.0),
+                            Vec2::new(live_container_w, 156.0),
+                        );
+                        let bar_clip = Rect::from_min_max(
+                            Pos2::new(target_rect.left(), target_rect.bottom() - 78.0),
+                            target_rect.max,
+                        );
+                        let mut live_ui = child.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(live_full)
+                                .layout(egui::Layout::top_down(egui::Align::Min)),
+                        );
+                        live_ui.set_clip_rect(bar_clip);
+                        let _ = self.live_box_sakura.render(ctx, &mut live_ui, &self.palette);
                     }
                 }
             });
@@ -911,15 +1168,17 @@ impl eframe::App for PreviewRendererApp {
     }
 }
 
-/// Paints a cozy soft-dusk lavender-sakura mesh wallpaper backdrop for UI preview scenes
-/// (zero banding!) so Soft Frosted Pastel Glass cards look calm and inviting.
-fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
-    let cr = egui::CornerRadius::same(radius.round() as u8);
-    painter.rect_filled(rect, cr, Color32::from_rgb(28, 24, 40));
+fn paint_mesh_wallpaper(
+    painter: &egui::Painter,
+    rect: Rect,
+    base: Color32,
+    sample_rgb: impl Fn(f32, f32) -> (f32, f32, f32),
+) {
+    painter.rect_filled(rect, CornerRadius::ZERO, base);
 
     let clipped = painter.with_clip_rect(rect);
-    let cols = 16usize;
-    let rows = 10usize;
+    let cols = 20usize;
+    let rows = 14usize;
     let mut mesh = egui::epaint::Mesh::default();
     mesh.vertices.reserve((cols + 1) * (rows + 1));
 
@@ -929,21 +1188,7 @@ fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
         for rx in 0..=cols {
             let u = rx as f32 / cols as f32;
             let x = rect.left() + rect.width() * u;
-
-            // Soft pastel twilight lobes (dusty rose, warm lavender, twilight indigo)
-            let d1 = ((u - 0.20).powi(2) * 2.0 + (v - 0.24).powi(2) * 2.2).min(10.0);
-            let lobe1 = (-d1 * 2.0).exp();
-
-            let d2 = ((u - 0.82).powi(2) * 2.0 + (v - 0.30).powi(2) * 2.2).min(10.0);
-            let lobe2 = (-d2 * 2.0).exp();
-
-            let d3 = ((u - 0.50).powi(2) * 1.9 + (v - 0.86).powi(2) * 2.2).min(10.0);
-            let lobe3 = (-d3 * 1.9).exp();
-
-            let r = 32.0 + lobe1 * 72.0 + lobe2 * 44.0 + lobe3 * 54.0;
-            let g = 28.0 + lobe1 * 40.0 + lobe2 * 38.0 + lobe3 * 46.0;
-            let b = 48.0 + lobe1 * 68.0 + lobe2 * 82.0 + lobe3 * 76.0;
-
+            let (r, g, b) = sample_rgb(u, v);
             mesh.vertices.push(egui::epaint::Vertex {
                 pos: Pos2::new(x, y),
                 uv: egui::epaint::WHITE_UV,
@@ -971,6 +1216,44 @@ fn paint_aurora_wallpaper(painter: &egui::Painter, rect: Rect, radius: f32) {
     clipped.add(egui::Shape::mesh(mesh));
 }
 
+/// Moody twilight slate-indigo dusk wallpaper for `Obsidian Frost` previews.
+fn paint_obsidian_wallpaper(painter: &egui::Painter, rect: Rect) {
+    paint_mesh_wallpaper(painter, rect, Color32::from_rgb(13, 18, 28), |u, v| {
+        let mist1 = (-(((u - 0.34).powi(2) * 1.9) + ((v - 0.42).powi(2) * 3.8))).exp();
+        let mist2 = (-(((u - 0.78).powi(2) * 2.2) + ((v - 0.34).powi(2) * 3.0))).exp();
+        let depth = (1.0 - v * 0.48).clamp(0.38, 1.0);
+        let r = (13.0 + mist1 * 30.0 + mist2 * 22.0) * depth;
+        let g = (19.0 + mist1 * 38.0 + mist2 * 30.0) * depth;
+        let b = (32.0 + mist1 * 54.0 + mist2 * 46.0) * depth;
+        (r, g, b)
+    });
+}
+
+/// Bright airy warm-pearl-to-ice-blue silk wallpaper for `Porcelain Milk` previews.
+fn paint_porcelain_wallpaper(painter: &egui::Painter, rect: Rect) {
+    paint_mesh_wallpaper(painter, rect, Color32::from_rgb(242, 245, 249), |u, v| {
+        let warm = (-(((u - 0.14).powi(2) * 1.6) + ((v - 0.24).powi(2) * 1.8))).exp();
+        let cool = (-(((u - 0.86).powi(2) * 1.5) + ((v - 0.74).powi(2) * 1.6))).exp();
+        let r = 242.0 + warm * 10.0 - cool * 18.0;
+        let g = 244.0 + warm * 6.0 - cool * 6.0;
+        let b = 248.0 - warm * 6.0 + cool * 6.0;
+        (r, g, b)
+    });
+}
+
+/// Dreamy pastel periwinkle-lavender-to-peach-blush wallpaper for `Sakura Atelier` previews.
+fn paint_sakura_wallpaper(painter: &egui::Painter, rect: Rect) {
+    paint_mesh_wallpaper(painter, rect, Color32::from_rgb(212, 198, 222), |u, v| {
+        let peri = (-(((u - 0.14).powi(2) * 1.5) + ((v - 0.22).powi(2) * 1.6))).exp();
+        let peach = (-(((u - 0.86).powi(2) * 1.4) + ((v - 0.76).powi(2) * 1.5))).exp();
+        let glow = (-(((u - 0.50).powi(2) * 2.2) + ((v - 0.36).powi(2) * 2.4))).exp();
+        let r = 198.0 - peri * 28.0 + peach * 48.0 + glow * 16.0;
+        let g = 184.0 - peri * 10.0 + peach * 22.0 + glow * 14.0;
+        let b = 212.0 + peri * 18.0 - peach * 10.0 + glow * 12.0;
+        (r, g, b)
+    });
+}
+
 fn render_egui_ui_previews(out_dir: &Path) -> Result<Vec<String>, String> {
     let out_dir_buf = out_dir.to_path_buf();
     let expected_paths: Vec<String> = PREVIEW_SCENES
@@ -982,7 +1265,7 @@ fn render_egui_ui_previews(out_dir: &Path) -> Result<Vec<String>, String> {
         viewport: ViewportBuilder::default()
             .with_title("Pili Preview Renderer")
             .with_decorations(false)
-            .with_inner_size(vec2(800.0, 740.0))
+            .with_inner_size(vec2(960.0, 680.0))
             .with_resizable(false),
         ..Default::default()
     };
@@ -1122,6 +1405,7 @@ fn main() -> ExitCode {
     // Precompute exact logical initial placement & tray icon before creating the OS window.
     let cfg_mgr = ConfigManager::new(launch_options.config_path.clone());
     let mut pre_cfg = cfg_mgr.load();
+    pre_cfg.clamp_glass_opacity();
     if let Some(skin) = &launch_options.skin_override {
         let trimmed = skin.trim();
         if !trimmed.is_empty() {
@@ -1130,6 +1414,7 @@ fn main() -> ExitCode {
     }
     let logical_bounds = ScreenCapture::primary_screen_logical_rect();
     let mut pre_pet = PetController::new(&pre_cfg);
+    pre_pet.set_theme(&pre_cfg.theme, pre_cfg.glass_opacity);
     pre_pet.show_toast("Pili sẵn sàng — Kéo thả tự do • Alt+Q khoanh dịch!", 4.5);
     if pre_pet.has_initialized_pos() {
         pre_pet.clamp_to_bounds(logical_bounds);
@@ -1140,7 +1425,8 @@ fn main() -> ExitCode {
     let initial_size = pre_pet.window_size();
     let (icon_rgba, icon_w, icon_h) = pre_pet.sprites().get_tray_icon_rgba();
     info!(
-        "Launching Pili Translator: logical_bounds={:?}, scale={:.2}, initial_pos=({:.1}, {:.1}), size=({:.1}, {:.1})",
+        "Launching Pili Translator: theme={}, logical_bounds={:?}, scale={:.2}, initial_pos=({:.1}, {:.1}), size=({:.1}, {:.1})",
+        pre_cfg.theme,
         logical_bounds,
         ScreenCapture::primary_scale_factor(),
         initial_pos.x,

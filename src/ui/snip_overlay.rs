@@ -9,11 +9,12 @@ use std::time::Duration;
 
 use egui::{
     Align2, Color32, ColorImage, Context, CornerRadius, CursorIcon, FontId, Key, PointerButton,
-    Pos2, Rect, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
+    Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use image::DynamicImage;
 
 use crate::models::ScreenRect;
+use crate::platform::win32_snip::LiquidSnipTheme;
 
 /// Minimum selection edge length in logical UI pixels before a capture is accepted.
 pub const MIN_SNIP_EXTENT_PX: f32 = 6.0;
@@ -32,10 +33,10 @@ pub enum SnipEvent {
 }
 
 /// Interactive state for the fullscreen Snip-to-Translate region selector.
-#[derive(Default)]
 pub struct SnipOverlayState {
     pub active: bool,
     live_mode: bool,
+    theme_name: String,
     screenshot: Option<DynamicImage>,
     screen_rect: ScreenRect,
     texture: Option<TextureHandle>,
@@ -45,10 +46,32 @@ pub struct SnipOverlayState {
     open_elapsed: f32,
 }
 
+impl Default for SnipOverlayState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            live_mode: false,
+            theme_name: "obsidian".to_string(),
+            screenshot: None,
+            screen_rect: ScreenRect::default(),
+            texture: None,
+            drag_start: None,
+            drag_current: None,
+            is_dragging: false,
+            open_elapsed: 0.0,
+        }
+    }
+}
+
 impl SnipOverlayState {
     /// Creates an inactive snip overlay state.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Updates the active theme mode (`"obsidian"`, `"porcelain"`, `"sakura"`).
+    pub fn set_theme(&mut self, theme: &str) {
+        self.theme_name = theme.to_string();
     }
 
     /// Starts a flash-free transparent live-desktop snip session covering `screen_rect`
@@ -211,6 +234,8 @@ impl SnipOverlayState {
             return None;
         }
 
+        let theme = LiquidSnipTheme::from_theme_name(&self.theme_name);
+
         // Smooth 140ms cubic ease-out atmospheric fade-in (no jarring sudden blackout!)
         let dt = ctx.input(|i| {
             if i.unstable_dt > 0.0 && i.unstable_dt < 0.25 {
@@ -282,9 +307,14 @@ impl SnipOverlayState {
             .current_selection_rect()
             .map(|r| r.intersect(viewport_rect));
 
-        // Soft midnight-sapphire veil: very light before drag, gentle focus tint outside selection
-        let idle_dim = Color32::from_rgba_unmultiplied(10, 14, 28, (48.0 * fade).round() as u8);
-        let focus_dim = Color32::from_rgba_unmultiplied(10, 14, 28, (76.0 * fade).round() as u8);
+        let idle_dim = scale_rgba(theme.idle_veil, fade);
+        let focus_dim = scale_rgba(theme.focus_veil, fade);
+        let hairline = rgba_to_color32(theme.hairline_border);
+        let bracket_col = rgba_to_color32(theme.bracket_color);
+        let pill_bg = scale_rgba(theme.pill_bg, fade);
+        let pill_border = scale_rgba(theme.pill_border, fade);
+        let pill_shadow = scale_rgba(theme.pill_shadow, fade);
+        let pill_fg = Color32::from_rgb(theme.pill_text[0], theme.pill_text[1], theme.pill_text[2]);
 
         // 3. Soft translucent backdrop with crystal-clear live cutout lens
         if let Some(sel) = sel_opt.filter(|r| r.width() >= 1.0 && r.height() >= 1.0) {
@@ -319,40 +349,24 @@ impl SnipOverlayState {
                 focus_dim,
             );
 
-            // Imperceptible alpha=2 inside the cutout ensures Windows layered hit-test never drops
-            // pointer drag events while keeping the live desktop underneath 100% bright & sharp!
-            if self.live_mode {
-                painter.rect_filled(sel, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 2));
-            }
-
-            // Soft celestial outer bloom + crisp luminous glass border
-            painter.rect_stroke(
-                sel.expand(2.0),
-                CornerRadius::same(5),
-                Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(110, 178, 255, 76)),
-                StrokeKind::Outside,
-            );
+            // Crisp hairline frame right along the cutout edge
             painter.rect_stroke(
                 sel,
-                CornerRadius::same(3),
-                Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(186, 222, 255, 232)),
+                CornerRadius::same(2),
+                Stroke::new(1.5_f32, hairline),
                 StrokeKind::Outside,
             );
 
-            // 4 sleek glowing L-shaped corner brackets (gold-tinted starlight)
-            draw_l_brackets(
-                &painter,
-                sel,
-                Color32::from_rgb(252, 218, 122),
-            );
+            // 4 delicate offset L-shaped corner brackets
+            draw_l_brackets(&painter, sel, bracket_col);
 
-            // Compact frosted-glass dimension badge above selection
+            // Compact frosted `W × H` dimension pill above top-left of selection
             let (disp_w, disp_h) = self.selection_display_dims(sel, viewport_rect, ctx);
             let dim_text = format!("{disp_w} × {disp_h}");
-            let pill_y = if sel.min.y > viewport_rect.min.y + 34.0 {
-                sel.min.y - 28.0
+            let pill_y = if sel.min.y > viewport_rect.min.y + 38.0 {
+                sel.min.y - 34.0
             } else {
-                sel.min.y + 8.0
+                sel.min.y + 10.0
             };
             let pill_pos = Pos2::new(sel.min.x.max(viewport_rect.min.x + 8.0), pill_y);
             draw_floating_pill(
@@ -360,47 +374,54 @@ impl SnipOverlayState {
                 pill_pos,
                 Align2::LEFT_TOP,
                 &dim_text,
-                FontId::monospace(11.5),
-                Color32::from_rgba_unmultiplied(14, 18, 34, 225),
-                Color32::from_rgba_unmultiplied(134, 182, 255, 200),
-                Color32::from_rgb(238, 244, 255),
+                FontId::proportional(12.5),
+                pill_bg,
+                pill_border,
+                pill_shadow,
+                pill_fg,
+                CornerRadius::same(8),
             );
 
-            // Subtle preview badge right below the box showing where the translation card will dock
-            if sel.width() >= 64.0 && sel.height() >= 18.0 {
-                let dock_below_ok = sel.max.y + 36.0 < viewport_rect.max.y;
-                if dock_below_ok {
-                    draw_floating_pill(
-                        &painter,
-                        Pos2::new(sel.min.x.max(viewport_rect.min.x + 8.0), sel.max.y + 8.0),
-                        Align2::LEFT_TOP,
-                        "↓ Thả chuột — bản dịch hiện ngay bên dưới",
-                        FontId::proportional(11.5),
-                        Color32::from_rgba_unmultiplied(16, 22, 42, 212),
-                        Color32::from_rgba_unmultiplied(250, 212, 108, 165),
-                        Color32::from_rgb(244, 236, 214),
-                    );
-                }
+            // Sleek floating `✦ Dịch ngay · Esc` HUD bar below bottom-right of selection
+            if sel.width() >= 96.0 && sel.height() >= 22.0 {
+                let hud_y = if sel.max.y + 48.0 < viewport_rect.max.y {
+                    sel.max.y + 12.0
+                } else {
+                    (sel.min.y - 44.0).max(viewport_rect.min.y + 8.0)
+                };
+                draw_action_hud_bar(
+                    &painter,
+                    Pos2::new(sel.max.x.min(viewport_rect.max.x - 8.0), hud_y),
+                    &theme,
+                    fade,
+                );
             }
         } else {
             painter.rect_filled(viewport_rect, 0.0, idle_dim);
-        }
 
-        // 4. Subtle top-center frosted hint pill (fades smoothly in)
-        let hint_pos = Pos2::new(
-            viewport_rect.center().x,
-            viewport_rect.min.y + 18.0 + (1.0 - fade) * 8.0,
-        );
-        draw_floating_pill(
-            &painter,
-            hint_pos,
-            Align2::CENTER_TOP,
-            "Kéo chọn vùng chữ cần dịch  •  ESC hoặc Chuột phải để hủy",
-            FontId::proportional(13.0),
-            Color32::from_rgba_unmultiplied(15, 20, 38, (232.0 * fade).round() as u8),
-            Color32::from_rgba_unmultiplied(128, 172, 255, (205.0 * fade).round() as u8),
-            Color32::from_rgba_unmultiplied(240, 245, 255, (255.0 * fade).round() as u8),
-        );
+            // 4. Subtle top-center frosted hint pill (shown cleanly while idle before dragging)
+            let hint_pos = Pos2::new(
+                viewport_rect.center().x,
+                viewport_rect.min.y + 20.0 + (1.0 - fade) * 8.0,
+            );
+            draw_floating_pill(
+                &painter,
+                hint_pos,
+                Align2::CENTER_TOP,
+                "Kéo khoanh vùng chữ cần dịch  ·  Esc hoặc Chuột phải để hủy",
+                FontId::proportional(13.0),
+                pill_bg,
+                pill_border,
+                pill_shadow,
+                Color32::from_rgba_unmultiplied(
+                    theme.pill_text[0],
+                    theme.pill_text[1],
+                    theme.pill_text[2],
+                    (255.0 * fade).round() as u8,
+                ),
+                CornerRadius::same(14),
+            );
+        }
 
         // 5. Complete selection cleanly on mouse release (ignoring accidental tiny clicks < 6x6 px)
         if self.is_dragging && response.drag_stopped_by(PointerButton::Primary) {
@@ -443,27 +464,75 @@ impl SnipOverlayState {
     }
 }
 
+fn rgba_to_color32(rgba: [u8; 4]) -> Color32 {
+    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+}
+
+fn scale_rgba(rgba: [u8; 4], factor: f32) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        rgba[0],
+        rgba[1],
+        rgba[2],
+        (rgba[3] as f32 * factor).clamp(0.0, 255.0).round() as u8,
+    )
+}
+
 fn draw_l_brackets(painter: &egui::Painter, sel: Rect, color: Color32) {
-    let arm_x = (sel.width() * 0.28).clamp(5.0, 15.0);
-    let arm_y = (sel.height() * 0.28).clamp(5.0, 15.0);
-    let stroke = Stroke::new(2.4_f32, color);
+    let outer = sel.expand(4.0);
+    let arm_x = (sel.width() * 0.22).clamp(10.0, 17.0);
+    let arm_y = (sel.height() * 0.22).clamp(10.0, 17.0);
+    let r = 4.5_f32.min(arm_x * 0.45).min(arm_y * 0.45);
+    let stroke = Stroke::new(1.8_f32, color);
 
-    let lt = sel.left_top();
-    let rt = sel.right_top();
-    let lb = sel.left_bottom();
-    let rb = sel.right_bottom();
+    let lt = outer.left_top();
+    let rt = outer.right_top();
+    let lb = outer.left_bottom();
+    let rb = outer.right_bottom();
 
-    painter.line_segment([lt, Pos2::new(lt.x + arm_x, lt.y)], stroke);
-    painter.line_segment([lt, Pos2::new(lt.x, lt.y + arm_y)], stroke);
-
-    painter.line_segment([rt, Pos2::new(rt.x - arm_x, rt.y)], stroke);
-    painter.line_segment([rt, Pos2::new(rt.x, rt.y + arm_y)], stroke);
-
-    painter.line_segment([lb, Pos2::new(lb.x + arm_x, lb.y)], stroke);
-    painter.line_segment([lb, Pos2::new(lb.x, lb.y - arm_y)], stroke);
-
-    painter.line_segment([rb, Pos2::new(rb.x - arm_x, rb.y)], stroke);
-    painter.line_segment([rb, Pos2::new(rb.x, rb.y - arm_y)], stroke);
+    // Top-left rounded L-bracket
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(lt.x, lt.y + arm_y),
+            Pos2::new(lt.x, lt.y + r),
+            Pos2::new(lt.x + r * 0.3, lt.y + r * 0.3),
+            Pos2::new(lt.x + r, lt.y),
+            Pos2::new(lt.x + arm_x, lt.y),
+        ],
+        stroke,
+    ));
+    // Top-right rounded L-bracket
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(rt.x - arm_x, rt.y),
+            Pos2::new(rt.x - r, rt.y),
+            Pos2::new(rt.x - r * 0.3, rt.y + r * 0.3),
+            Pos2::new(rt.x, rt.y + r),
+            Pos2::new(rt.x, rt.y + arm_y),
+        ],
+        stroke,
+    ));
+    // Bottom-left rounded L-bracket
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(lb.x, lb.y - arm_y),
+            Pos2::new(lb.x, lb.y - r),
+            Pos2::new(lb.x + r * 0.3, lb.y - r * 0.3),
+            Pos2::new(lb.x + r, lb.y),
+            Pos2::new(lb.x + arm_x, lb.y),
+        ],
+        stroke,
+    ));
+    // Bottom-right rounded L-bracket
+    painter.add(Shape::line(
+        vec![
+            Pos2::new(rb.x - arm_x, rb.y),
+            Pos2::new(rb.x - r, rb.y),
+            Pos2::new(rb.x - r * 0.3, rb.y - r * 0.3),
+            Pos2::new(rb.x, rb.y - r),
+            Pos2::new(rb.x, rb.y - arm_y),
+        ],
+        stroke,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -475,20 +544,122 @@ fn draw_floating_pill(
     font: FontId,
     bg: Color32,
     border: Color32,
+    shadow: Color32,
     fg: Color32,
+    radius: CornerRadius,
 ) {
     let galley = painter.layout_no_wrap(text.to_string(), font, fg);
     let pad = Vec2::new(11.0, 5.5);
     let total = galley.size() + pad * 2.0;
     let rect = align.anchor_size(anchor, total);
-    painter.rect_filled(rect, CornerRadius::same(10), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(10),
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Outside,
-    );
+
+    painter.rect_filled(rect.translate(Vec2::new(0.0, 2.0)).expand(1.5), radius, shadow);
+    painter.rect_filled(rect, radius, bg);
+    painter.rect_stroke(rect, radius, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     painter.galley(rect.min + pad, galley, fg);
+}
+
+fn draw_action_hud_bar(
+    painter: &egui::Painter,
+    right_top: Pos2,
+    theme: &LiquidSnipTheme,
+    fade: f32,
+) {
+    let font = FontId::proportional(12.5);
+    let action_fg = Color32::from_rgb(
+        theme.hud_accent_text[0],
+        theme.hud_accent_text[1],
+        theme.hud_accent_text[2],
+    );
+    let muted_fg = Color32::from_rgb(
+        theme.pill_muted_text[0],
+        theme.pill_muted_text[1],
+        theme.pill_muted_text[2],
+    );
+    let sparkle_col = Color32::from_rgb(
+        theme.hud_sparkle[0],
+        theme.hud_sparkle[1],
+        theme.hud_sparkle[2],
+    );
+
+    let action_galley = painter.layout_no_wrap("Dịch ngay".to_string(), font.clone(), action_fg);
+    let esc_galley = painter.layout_no_wrap("·  Esc".to_string(), font, muted_fg);
+
+    let sparkle_w = 14.0_f32;
+    let inner_pad = Vec2::new(10.0, 5.0);
+    let inner_size = Vec2::new(
+        sparkle_w + action_galley.size().x + inner_pad.x * 2.0,
+        action_galley.size().y + inner_pad.y * 2.0,
+    );
+    let outer_pad = Vec2::new(5.0, 5.0);
+    let esc_gap = 10.0_f32;
+    let esc_right = 12.0_f32;
+    let total_size = Vec2::new(
+        outer_pad.x + inner_size.x + esc_gap + esc_galley.size().x + esc_right,
+        inner_size.y + outer_pad.y * 2.0,
+    );
+
+    let outer_rect = Align2::RIGHT_TOP.anchor_size(right_top, total_size);
+    let outer_cr = CornerRadius::same(11);
+    painter.rect_filled(
+        outer_rect.translate(Vec2::new(0.0, 2.0)).expand(1.5),
+        outer_cr,
+        scale_rgba(theme.pill_shadow, fade),
+    );
+    painter.rect_filled(outer_rect, outer_cr, scale_rgba(theme.pill_bg, fade));
+    painter.rect_stroke(
+        outer_rect,
+        outer_cr,
+        Stroke::new(1.0_f32, scale_rgba(theme.pill_border, fade)),
+        StrokeKind::Inside,
+    );
+
+    let inner_rect = Rect::from_min_size(outer_rect.min + outer_pad, inner_size);
+    painter.rect_filled(
+        inner_rect,
+        CornerRadius::same(7),
+        scale_rgba(theme.hud_accent_pill_bg, fade),
+    );
+
+    // Crisp vector 4-point sparkle diamond inside the inner accent pill
+    let sc = Pos2::new(inner_rect.min.x + inner_pad.x + 5.0, inner_rect.center().y);
+    draw_vector_sparkle(painter, sc, 4.5, sparkle_col);
+    draw_vector_sparkle(painter, Pos2::new(sc.x + 4.8, sc.y - 3.6), 2.1, sparkle_col);
+
+    painter.galley(
+        Pos2::new(
+            inner_rect.min.x + inner_pad.x + sparkle_w,
+            inner_rect.center().y - action_galley.size().y * 0.5,
+        ),
+        action_galley,
+        action_fg,
+    );
+    painter.galley(
+        Pos2::new(
+            inner_rect.max.x + esc_gap,
+            outer_rect.center().y - esc_galley.size().y * 0.5,
+        ),
+        esc_galley,
+        muted_fg,
+    );
+}
+
+fn draw_vector_sparkle(painter: &egui::Painter, center: Pos2, r: f32, color: Color32) {
+    let k = r * 0.28;
+    let vertical = vec![
+        Pos2::new(center.x, center.y - r),
+        Pos2::new(center.x + k, center.y),
+        Pos2::new(center.x, center.y + r),
+        Pos2::new(center.x - k, center.y),
+    ];
+    let horizontal = vec![
+        Pos2::new(center.x - r, center.y),
+        Pos2::new(center.x, center.y - k),
+        Pos2::new(center.x + r, center.y),
+        Pos2::new(center.x, center.y + k),
+    ];
+    painter.add(Shape::convex_polygon(vertical, color, Stroke::NONE));
+    painter.add(Shape::convex_polygon(horizontal, color, Stroke::NONE));
 }
 
 fn ease_out_cubic(t: f32) -> f32 {

@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use egui::{
-    pos2, vec2, CentralPanel, Color32, Context, Frame, Pos2, Vec2, ViewportBuilder, ViewportClass,
+    pos2, vec2, CentralPanel, Color32, Context, Frame, Pos2, Vec2, ViewportBuilder,
     ViewportCommand, ViewportId,
 };
 use image::DynamicImage;
@@ -14,7 +14,10 @@ use tracing::{debug, info, warn};
 
 use crate::assets::SpriteManager;
 use crate::config::{effective_azure_key, ConfigManager};
-use crate::models::{AppConfig, HistoryItem, OcrResult, ScreenRect, TranslationResult};
+use crate::models::{
+    AppConfig, HistoryItem, OcrResult, ScreenRect, TranslationResult, DEFAULT_GLASS_OPACITY,
+    MAX_GLASS_OPACITY, MIN_GLASS_OPACITY,
+};
 use crate::ocr::{images_changed, OcrManager};
 use crate::platform::{
     launch_native_win32_snip, read_clipboard_image, read_clipboard_text, scale_rect_to_logical,
@@ -25,10 +28,10 @@ use crate::storage::HistoryStore;
 use crate::translators::TranslationManager;
 use crate::tts::TtsEngine;
 use crate::ui::{
-    apply_theme, compute_docked_bubble_pos, configure_fonts, BubbleAction, HistoryAction,
-    HistoryDialogState, InPlaceOverlayState, LiveBoxAction, LiveBoxState, PetAction,
+    apply_theme_with_opacity, compute_docked_bubble_pos, configure_fonts, BubbleAction,
+    HistoryAction, HistoryDialogState, InPlaceOverlayState, LiveBoxAction, LiveBoxState, PetAction,
     PetController, QuickInputAction, QuickInputState, ResultBubbleState, SettingsAction,
-    SettingsDialogState, SnipEvent, SnipOverlayState, ThemePalette,
+    SettingsDialogState, SnipEvent, SnipOverlayState, ThemePalette, UiThemeMode,
 };
 
 /// Default visual difference threshold for Live Subtitle Box deduplication.
@@ -87,6 +90,7 @@ pub enum AppAsyncMsg {
         source: String,
         translated: String,
         engine: String,
+        from_cache: bool,
         image: DynamicImage,
     },
     LiveBoxNoChange {
@@ -205,6 +209,7 @@ impl PiliApp {
     pub fn new(options: AppLaunchOptions) -> Result<Self, String> {
         let config_manager = ConfigManager::new(options.config_path);
         let mut config = config_manager.load();
+        config.clamp_glass_opacity();
         if let Some(skin) = options.skin_override {
             let trimmed = skin.trim();
             if !trimmed.is_empty() {
@@ -241,11 +246,15 @@ impl PiliApp {
         let screen_bounds = ScreenCapture::primary_screen_logical_rect();
 
         let mut pet = PetController::new(&config);
+        pet.set_theme(&config.theme, config.glass_opacity);
         if pet.has_initialized_pos() {
             pet.clamp_to_bounds(screen_bounds);
         } else {
             pet.reset_to_visible_spot(screen_bounds);
         }
+
+        let mut snip = SnipOverlayState::new();
+        snip.set_theme(&config.theme);
 
         let mut bubble = ResultBubbleState::new();
         bubble.set_avatar_image(pet.sprites().get_mini_avatar_image(44));
@@ -254,7 +263,8 @@ impl PiliApp {
         let hotkeys = GlobalHotkeyManager::new(&config, options.no_hotkeys || options.headless);
         let tray = TrayController::new(&config, Some(tray_rgba), options.headless);
 
-        let palette = ThemePalette::for_theme(&config.theme);
+        let palette =
+            ThemePalette::from_theme_name_and_opacity(&config.theme, config.glass_opacity);
         let settings = SettingsDialogState::new(&config);
         let history_dialog = HistoryDialogState::new();
         let quick_input = QuickInputState::new(&config.primary_lang);
@@ -279,7 +289,7 @@ impl PiliApp {
             hotkeys,
             tray,
             pet,
-            snip: SnipOverlayState::new(),
+            snip,
             bubble,
             inplace: InPlaceOverlayState::new(),
             live_box: LiveBoxState::new(),
@@ -319,6 +329,7 @@ impl PiliApp {
         ocr: Arc<OcrManager>,
         tts: Arc<TtsEngine>,
     ) -> Result<Self, String> {
+        config.clamp_glass_opacity();
         normalize_engine_priority(&mut config);
         translator.update_config(config.clone());
         ocr.update_config(config.clone());
@@ -332,12 +343,16 @@ impl PiliApp {
             .map_err(|e| format!("Failed to create tokio runtime: {e}"))?;
 
         let (async_tx, async_rx) = mpsc::channel();
-        let pet = PetController::new(&config);
+        let mut pet = PetController::new(&config);
+        pet.set_theme(&config.theme, config.glass_opacity);
+        let mut snip = SnipOverlayState::new();
+        snip.set_theme(&config.theme);
         let mut bubble = ResultBubbleState::new();
         bubble.set_avatar_image(pet.sprites().get_mini_avatar_image(44));
         let hotkeys = GlobalHotkeyManager::new(&config, true);
         let tray = TrayController::new(&config, None, true);
-        let palette = ThemePalette::for_theme(&config.theme);
+        let palette =
+            ThemePalette::from_theme_name_and_opacity(&config.theme, config.glass_opacity);
         let settings = SettingsDialogState::new(&config);
         let history_dialog = HistoryDialogState::new();
         let quick_input = QuickInputState::new(&config.primary_lang);
@@ -356,7 +371,7 @@ impl PiliApp {
             hotkeys,
             tray,
             pet,
-            snip: SnipOverlayState::new(),
+            snip,
             bubble,
             inplace: InPlaceOverlayState::new(),
             live_box: LiveBoxState::new(),
@@ -422,13 +437,76 @@ impl PiliApp {
         self.pet.window_size()
     }
 
-    /// Configures bundled Vietnamese fonts & active theme on an [`egui::Context`].
+    /// Configures bundled Vietnamese fonts & active 3-mode theme on an [`egui::Context`].
     pub fn setup_egui_context(&mut self, ctx: &Context) {
         if !self.fonts_configured {
             configure_fonts(ctx);
-            self.palette = apply_theme(ctx, &self.config.theme);
+            self.apply_active_theme(&self.config.theme.clone(), self.config.glass_opacity, Some(ctx));
             self.fonts_configured = true;
         }
+    }
+
+    /// Applies `theme` + `glass_opacity` instantaneously across Pet, Snip overlay, and all open viewports.
+    fn apply_active_theme(&mut self, theme: &str, glass_opacity: f32, ctx: Option<&Context>) {
+        let clamped = if glass_opacity.is_finite() {
+            glass_opacity.clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY)
+        } else {
+            DEFAULT_GLASS_OPACITY
+        };
+        self.pet.set_theme(theme, clamped);
+        self.snip.set_theme(theme);
+        if let Some(c) = ctx {
+            self.palette = apply_theme_with_opacity(c, theme, clamped);
+            c.request_repaint();
+        } else {
+            self.palette = ThemePalette::from_theme_name_and_opacity(theme, clamped);
+        }
+    }
+
+    /// Switches the active theme immediately from Tray or Pet context menu and persists it.
+    fn set_theme_live(&mut self, mode: &str, ctx: &Context) {
+        let canonical = UiThemeMode::from_str_lossy(mode);
+        let theme_key = canonical.as_str().to_string();
+        self.config.theme = theme_key.clone();
+        self.tray.set_theme(&theme_key);
+        if self.settings.open {
+            self.settings.draft.theme = theme_key.clone();
+        }
+        self.apply_active_theme(&theme_key, self.config.glass_opacity, Some(ctx));
+        if let Err(err) = self.config_manager.save(&self.config) {
+            warn!("Failed to persist theme switch: {err}");
+        }
+        self.pet
+            .show_toast(format!("Giao diện: {}", canonical.display_name()), 2.0);
+    }
+
+    /// Records billed Azure Translator character usage (`!from_cache`) and persists asynchronously.
+    fn record_azure_usage_if_applicable(
+        &mut self,
+        source_text: &str,
+        engine: &str,
+        from_cache: bool,
+    ) {
+        if from_cache || !engine.to_ascii_lowercase().contains("azure") {
+            return;
+        }
+        let char_count = source_text.chars().count();
+        if char_count == 0 {
+            return;
+        }
+        let ym = chrono::Local::now().format("%Y-%m").to_string();
+        self.config.record_azure_usage(char_count, &ym);
+        if self.settings.open {
+            self.settings.draft.azure_chars_month = self.config.azure_chars_month.clone();
+            self.settings.draft.azure_chars_used = self.config.azure_chars_used;
+        }
+        let cfg_mgr = self.config_manager.clone();
+        let cfg_snapshot = self.config.clone();
+        self.runtime.spawn_blocking(move || {
+            if let Err(err) = cfg_mgr.save(&cfg_snapshot) {
+                warn!("Failed to persist Azure usage metrics: {err}");
+            }
+        });
     }
 
     /// Propagates a [`SettingsAction`] live across config storage, translation/OCR/TTS
@@ -436,7 +514,20 @@ impl PiliApp {
     pub fn apply_settings_action(&mut self, action: SettingsAction, ctx: Option<&Context>) {
         match action {
             SettingsAction::Save(mut updated) => {
+                updated.clamp_glass_opacity();
                 normalize_engine_priority(&mut updated);
+
+                // Preserve live Azure F0 usage accrued while the Settings dialog was open.
+                if self.config.azure_chars_month == updated.azure_chars_month {
+                    updated.azure_chars_used =
+                        updated.azure_chars_used.max(self.config.azure_chars_used);
+                } else if !self.config.azure_chars_month.is_empty()
+                    && self.config.azure_chars_month > updated.azure_chars_month
+                {
+                    updated.azure_chars_month = self.config.azure_chars_month.clone();
+                    updated.azure_chars_used = self.config.azure_chars_used;
+                }
+
                 self.config = updated.clone();
                 if let Err(err) = self.config_manager.save(&self.config) {
                     warn!("Failed to persist config.json: {err}");
@@ -457,12 +548,12 @@ impl PiliApp {
                 let (rgba, w, h) = self.pet.sprites().get_tray_icon_rgba();
                 self.tray.update_icon(rgba, w, h);
 
-                if let Some(c) = ctx {
-                    self.palette = apply_theme(c, &self.config.theme);
-                    c.request_repaint();
-                } else {
-                    self.palette = ThemePalette::for_theme(&self.config.theme);
-                }
+                let theme = self.config.theme.clone();
+                let opacity = self.config.glass_opacity;
+                self.apply_active_theme(&theme, opacity, ctx);
+            }
+            SettingsAction::PreviewTheme(theme, opacity) => {
+                self.apply_active_theme(&theme, opacity, ctx);
             }
             SettingsAction::TestAzure {
                 key,
@@ -483,6 +574,9 @@ impl PiliApp {
             }
             SettingsAction::Close => {
                 self.settings.open = false;
+                let theme = self.config.theme.clone();
+                let opacity = self.config.glass_opacity;
+                self.apply_active_theme(&theme, opacity, ctx);
             }
         }
     }
@@ -496,6 +590,7 @@ impl PiliApp {
         self.bubble.dismiss_if_unpinned();
         self.inplace.hide();
         self.pending_snip_capture = None;
+        self.snip.set_theme(&self.config.theme);
 
         let scale = ctx
             .map(|c| c.pixels_per_point())
@@ -506,7 +601,7 @@ impl PiliApp {
             let tx = self.async_tx.clone();
             let ctx_clone = ctx.cloned();
             let ctx_for_msg = ctx.cloned();
-            let launched = launch_native_win32_snip(move |outcome| {
+            let launched = launch_native_win32_snip(&self.config.theme, move |outcome| {
                 let _ = tx.send(AppAsyncMsg::NativeSnipFinished {
                     outcome,
                     scale,
@@ -767,6 +862,11 @@ impl PiliApp {
                     if result.error.is_some() {
                         self.pet.set_idle();
                     } else {
+                        self.record_azure_usage_if_applicable(
+                            &result.source_text,
+                            &result.engine,
+                            result.from_cache,
+                        );
                         self.pet.set_speaking(1.8);
                         if self.history_dialog.open {
                             self.refresh_history_cache();
@@ -814,10 +914,12 @@ impl PiliApp {
                     source,
                     translated,
                     engine,
+                    from_cache,
                     image,
                 } => {
                     self.live_box_in_flight = false;
                     if generation == self.live_box_gen && self.live_box.visible {
+                        self.record_azure_usage_if_applicable(&source, &engine, from_cache);
                         self.live_box_last_img = Some(Arc::new(image));
                         self.live_box.set_subtitle(translated, source, engine);
                     }
@@ -919,6 +1021,11 @@ impl PiliApp {
             return;
         }
 
+        self.record_azure_usage_if_applicable(
+            &result.source_text,
+            &result.engine,
+            result.from_cache,
+        );
         self.pet.set_speaking(2.5);
         if self.history_dialog.open {
             self.refresh_history_cache();
@@ -1055,6 +1162,7 @@ impl PiliApp {
                 TrayAction::History => self.open_history(),
                 TrayAction::CycleAvatar => self.cycle_wlop_avatar(),
                 TrayAction::ToggleGhost => self.toggle_ghost_mode(!self.config.ghost_mode),
+                TrayAction::SetTheme(mode) => self.set_theme_live(&mode, ctx),
                 TrayAction::Settings => self.open_settings(),
                 TrayAction::BringPetToFront => {
                     self.bring_pet_to_front(ctx);
@@ -1108,6 +1216,7 @@ impl PiliApp {
                 PetAction::OpenSettings => self.open_settings(),
                 PetAction::OpenNativeMenu => self.tray.show_context_menu_at_cursor(),
                 PetAction::ToggleGhost(enabled) => self.toggle_ghost_mode(enabled),
+                PetAction::SetTheme(mode) => self.set_theme_live(&mode, ctx),
                 PetAction::CycleWlopAvatar => self.cycle_wlop_avatar(),
                 PetAction::SwitchSkin(skin) => {
                     self.config.pet_skin = skin.clone();
@@ -1331,6 +1440,7 @@ impl PiliApp {
                     source: trans_res.source_text,
                     translated: trans_res.translated_text,
                     engine: trans_res.engine,
+                    from_cache: trans_res.from_cache,
                     image: captured,
                 });
             } else {
@@ -1581,29 +1691,30 @@ impl PiliApp {
             self.tick_live_box_worker(ctx);
         }
 
-        // 5. Settings Dialog (3 tabs + Azure Free F0 live connection test)
+        // 5. Flagship 2-Column Settings Studio (frameless frosted glass, 760 × 540 w/ shadow pad)
         if self.settings.open {
             let mut actions = Vec::new();
+            let mut os_closed = false;
             let builder = ViewportBuilder::default()
                 .with_title("Cài đặt Pili Translator")
-                .with_inner_size(vec2(740.0, 650.0))
-                .with_min_inner_size(vec2(600.0, 500.0))
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_inner_size(vec2(760.0, 540.0))
+                .with_min_inner_size(vec2(640.0, 480.0))
                 .with_resizable(true);
 
             ctx.show_viewport_immediate(
                 ViewportId::from_hash_of("pili_settings_dialog"),
                 builder,
-                |ctx, class| {
-                    let frame = if class == ViewportClass::Embedded {
-                        Frame::window(&ctx.style())
-                    } else {
-                        Frame::NONE
-                    };
-                    CentralPanel::default().frame(frame).show(ctx, |ui| {
-                        actions = self.settings.render(ctx, ui, &self.palette);
-                    });
+                |ctx, _class| {
+                    CentralPanel::default()
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
+                        .show(ctx, |ui| {
+                            actions = self.settings.render(ctx, ui, &self.palette);
+                        });
                     if ctx.input(|i| i.viewport().close_requested()) {
                         self.settings.open = false;
+                        os_closed = true;
                     }
                     if !self.settings.open {
                         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -1611,16 +1722,21 @@ impl PiliApp {
                     }
                 },
             );
+            if os_closed && !actions.iter().any(|a| matches!(a, SettingsAction::Close)) {
+                actions.push(SettingsAction::Close);
+            }
             for action in actions {
                 self.apply_settings_action(action, Some(ctx));
             }
         }
 
-        // 6. History & Favorites Vocabulary Notebook
+        // 6. History & Favorites Vocabulary Notebook (frameless frosted glass)
         if self.history_dialog.open {
             let mut actions = Vec::new();
             let builder = ViewportBuilder::default()
                 .with_title("Lịch sử & Sổ từ Pili")
+                .with_decorations(false)
+                .with_transparent(true)
                 .with_inner_size(vec2(740.0, 540.0))
                 .with_min_inner_size(vec2(580.0, 400.0))
                 .with_resizable(true);
@@ -1630,8 +1746,18 @@ impl PiliApp {
                 builder,
                 |ctx, _class| {
                     CentralPanel::default()
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(ctx, |ui| {
+                            let drag_top = ui.input(|i| {
+                                i.pointer.primary_down()
+                                    && i.pointer.delta().length_sq() > 4.0
+                                    && i.pointer
+                                        .interact_pos()
+                                        .is_some_and(|p| p.y < 64.0)
+                            });
+                            if drag_top && !ctx.wants_pointer_input() {
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
                             actions = self.history_dialog.render(
                                 ctx,
                                 ui,
@@ -1651,14 +1777,16 @@ impl PiliApp {
             self.handle_history_actions(actions, ctx);
         }
 
-        // 7. Interactive Quick Lookup & Translator Popup (Việt ↔ Anh)
+        // 7. Interactive Quick Lookup & Translator Floating Sheet (Việt ↔ Anh, 550 × 475)
         if self.quick_input.open {
             let mut actions = Vec::new();
             let builder = ViewportBuilder::default()
                 .with_title("Tra từ & Dịch nhanh — Pili")
+                .with_decorations(false)
+                .with_transparent(true)
                 .with_always_on_top()
-                .with_inner_size(vec2(510.0, 475.0))
-                .with_min_inner_size(vec2(455.0, 360.0))
+                .with_inner_size(vec2(550.0, 475.0))
+                .with_min_inner_size(vec2(480.0, 380.0))
                 .with_resizable(true);
 
             ctx.show_viewport_immediate(
@@ -1666,8 +1794,18 @@ impl PiliApp {
                 builder,
                 |ctx, _class| {
                     CentralPanel::default()
-                        .frame(Frame::NONE)
+                        .frame(Frame::NONE.fill(Color32::TRANSPARENT))
                         .show(ctx, |ui| {
+                            let drag_top = ui.input(|i| {
+                                i.pointer.primary_down()
+                                    && i.pointer.delta().length_sq() > 4.0
+                                    && i.pointer
+                                        .interact_pos()
+                                        .is_some_and(|p| p.y < 58.0)
+                            });
+                            if drag_top && !ctx.wants_pointer_input() {
+                                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                            }
                             actions = self.quick_input.render(ctx, ui, &self.palette);
                         });
                     if ctx.input(|i| i.viewport().close_requested()) {
@@ -1827,7 +1965,7 @@ impl eframe::App for PiliApp {
         }
 
         // Keep root pet window snug to the avatar + optional toast/quick-bar, compensating X
-        // by half the width delta so the floating portrait NEVER jumps sideways when clicked!
+        // per active dock side so the circular portrait stays anchored in place when clicked!
         let desired_size = self.pet.window_size();
         let prev_size = self.last_pet_window_size;
         let size_changed = prev_size
@@ -1837,7 +1975,15 @@ impl eframe::App for PiliApp {
             if let Some((prev_w, _)) = prev_size {
                 let dw = desired_size.x - prev_w;
                 if dw.abs() >= 1.0 {
-                    self.pet.pos_x -= dw * 0.5;
+                    match self.pet.theme_mode() {
+                        UiThemeMode::Obsidian | UiThemeMode::Porcelain => {
+                            // Horizontal dock expands to the LEFT of the circular avatar
+                            self.pet.pos_x -= dw;
+                        }
+                        UiThemeMode::Sakura => {
+                            // Vertical dock expands to the RIGHT of the circular avatar
+                        }
+                    }
                     self.pet.clamp_to_bounds(self.screen_bounds);
                     self.last_pet_window_pos = Some((self.pet.pos_x, self.pet.pos_y));
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(pos2(

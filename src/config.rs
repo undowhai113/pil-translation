@@ -119,6 +119,7 @@ impl ConfigManager {
         };
 
         if let Ok(mut cfg) = serde_json::from_str::<AppConfig>(&raw_text) {
+            cfg.clamp_glass_opacity();
             if migrate_legacy_config(&mut cfg) {
                 let _ = self.save(&cfg);
             }
@@ -142,7 +143,10 @@ impl ConfigManager {
             }
         }
 
-        serde_json::from_value(Value::Object(merged)).unwrap_or_default()
+        let mut cfg: AppConfig =
+            serde_json::from_value(Value::Object(merged)).unwrap_or_default();
+        cfg.clamp_glass_opacity();
+        cfg
     }
 
     /// Atomically persists `config` to disk as formatted UTF-8 JSON.
@@ -153,7 +157,9 @@ impl ConfigManager {
             }
         }
 
-        let mut payload = serde_json::to_string_pretty(config)?;
+        let mut sanitized = config.clone();
+        sanitized.clamp_glass_opacity();
+        let mut payload = serde_json::to_string_pretty(&sanitized)?;
         payload.push('\n');
 
         let parent = self

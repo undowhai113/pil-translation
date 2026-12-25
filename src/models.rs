@@ -165,6 +165,18 @@ const fn legacy_config_version() -> u32 {
     1
 }
 
+/// Default frosted glass opacity for Pili panels (`0.55..=1.0`).
+pub const DEFAULT_GLASS_OPACITY: f32 = 0.88;
+
+/// Minimum allowed frosted glass opacity.
+pub const MIN_GLASS_OPACITY: f32 = 0.55;
+
+/// Maximum allowed frosted glass opacity.
+pub const MAX_GLASS_OPACITY: f32 = 1.0;
+
+/// Microsoft Azure Translator F0 free tier monthly character allowance (2M chars).
+pub const AZURE_F0_MONTHLY_CHAR_LIMIT: u64 = 2_000_000;
+
 /// User-configurable settings for Pili.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -203,6 +215,9 @@ pub struct AppConfig {
     pub hotkey_quick_input: String,
     pub live_box_interval_ms: u64,
     pub theme: String,
+    pub glass_opacity: f32,
+    pub azure_chars_month: String,
+    pub azure_chars_used: u64,
     pub tts_enabled: bool,
     pub tts_voice_en: String,
     pub tts_voice_vi: String,
@@ -248,10 +263,40 @@ impl Default for AppConfig {
             hotkey_ghost: "Alt+G".to_string(),
             hotkey_quick_input: "Alt+I".to_string(),
             live_box_interval_ms: 800,
-            theme: "dark".to_string(),
+            theme: "obsidian".to_string(),
+            glass_opacity: DEFAULT_GLASS_OPACITY,
+            azure_chars_month: String::new(),
+            azure_chars_used: 0,
             tts_enabled: true,
             tts_voice_en: "en-US-AriaNeural".to_string(),
             tts_voice_vi: "vi-VN-HoaiMyNeural".to_string(),
         }
+    }
+}
+
+impl AppConfig {
+    /// Clamps `glass_opacity` into `[0.55, 1.0]`, replacing non-finite values with the default.
+    pub fn clamp_glass_opacity(&mut self) {
+        if !self.glass_opacity.is_finite() {
+            self.glass_opacity = DEFAULT_GLASS_OPACITY;
+        } else {
+            self.glass_opacity = self
+                .glass_opacity
+                .clamp(MIN_GLASS_OPACITY, MAX_GLASS_OPACITY);
+        }
+    }
+
+    /// Records Azure Translator character usage for billing month `ym` (`"YYYY-MM"`).
+    /// Resets `azure_chars_used` automatically when entering a new month.
+    pub fn record_azure_usage(&mut self, char_count: usize, ym: &str) {
+        let month = ym.trim();
+        if month.is_empty() {
+            return;
+        }
+        if self.azure_chars_month != month {
+            self.azure_chars_month = month.to_string();
+            self.azure_chars_used = 0;
+        }
+        self.azure_chars_used = self.azure_chars_used.saturating_add(char_count as u64);
     }
 }

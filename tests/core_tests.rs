@@ -14,8 +14,9 @@ use pili_translator::config::{
 };
 use pili_translator::models::{
     AppConfig, DictionaryEntry, DictionaryMeaning, HistoryItem, OcrBox, OcrResult, PetState,
-    ScreenRect, TranslationRequest, TranslationResult, DEFAULT_AZURE_ENDPOINT,
-    DEFAULT_AZURE_REGION,
+    ScreenRect, TranslationRequest, TranslationResult, AZURE_F0_MONTHLY_CHAR_LIMIT,
+    DEFAULT_AZURE_ENDPOINT, DEFAULT_AZURE_REGION, DEFAULT_GLASS_OPACITY, MAX_GLASS_OPACITY,
+    MIN_GLASS_OPACITY,
 };
 use pili_translator::smart_text::{
     clean_ocr_text, detect_language, is_code_like, is_single_word, normalize_for_lookup,
@@ -121,7 +122,11 @@ fn test_app_config_defaults_and_serde_roundtrip() {
     assert_eq!(cfg.hotkey_ghost, "Alt+G");
     assert_eq!(cfg.hotkey_quick_input, "Alt+I");
     assert_eq!(cfg.live_box_interval_ms, 800);
-    assert_eq!(cfg.theme, "dark");
+    assert_eq!(cfg.theme, "obsidian");
+    assert!((cfg.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < f32::EPSILON);
+    assert_eq!(cfg.azure_chars_month, "");
+    assert_eq!(cfg.azure_chars_used, 0);
+    assert_eq!(AZURE_F0_MONTHLY_CHAR_LIMIT, 2_000_000);
     assert!(cfg.tts_enabled);
     assert_eq!(cfg.tts_voice_en, "en-US-AriaNeural");
     assert_eq!(cfg.tts_voice_vi, "vi-VN-HoaiMyNeural");
@@ -130,12 +135,83 @@ fn test_app_config_defaults_and_serde_roundtrip() {
     let parsed: AppConfig = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, cfg);
 
-    // Partial JSON with unknown extra field still deserializes cleanly via #[serde(default)]
+    // Partial JSON with legacy theme & unknown extra field still deserializes cleanly via #[serde(default)]
     let partial: AppConfig =
         serde_json::from_str(r#"{"theme":"light","unknown_future_field":123}"#).unwrap();
     assert_eq!(partial.theme, "light");
+    assert!((partial.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < f32::EPSILON);
+    assert_eq!(partial.azure_chars_used, 0);
     assert_eq!(partial.pet_skin, "wlop_1");
     assert_eq!(partial.hotkey_snip, "Alt+Q");
+}
+
+#[test]
+fn test_app_config_glass_opacity_clamping_and_azure_usage_rollover() {
+    // 1. Direct clamp_glass_opacity behavior across bounds & non-finite values
+    let mut cfg = AppConfig {
+        glass_opacity: 0.12,
+        ..AppConfig::default()
+    };
+    cfg.clamp_glass_opacity();
+    assert!((cfg.glass_opacity - MIN_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    cfg.glass_opacity = 1.75;
+    cfg.clamp_glass_opacity();
+    assert!((cfg.glass_opacity - MAX_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    cfg.glass_opacity = f32::NAN;
+    cfg.clamp_glass_opacity();
+    assert!((cfg.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    cfg.glass_opacity = f32::INFINITY;
+    cfg.clamp_glass_opacity();
+    assert!((cfg.glass_opacity - DEFAULT_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    // 2. ConfigManager::save & load clamp out-of-range glass_opacity cleanly
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("clamped_config.json");
+    let mgr = ConfigManager::new(Some(cfg_path.clone()));
+
+    let low = AppConfig {
+        theme: "sakura".to_string(),
+        glass_opacity: 0.10,
+        ..AppConfig::default()
+    };
+    mgr.save(&low).unwrap();
+    let loaded_low = mgr.load();
+    assert_eq!(loaded_low.theme, "sakura");
+    assert!((loaded_low.glass_opacity - MIN_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    fs::write(&cfg_path, r#"{"theme":"porcelain","glass_opacity":2.5}"#).unwrap();
+    let loaded_high = mgr.load();
+    assert_eq!(loaded_high.theme, "porcelain");
+    assert!((loaded_high.glass_opacity - MAX_GLASS_OPACITY).abs() < f32::EPSILON);
+
+    // 3. AppConfig::record_azure_usage monthly accumulation + month-rollover reset
+    let mut usage_cfg = AppConfig::default();
+    usage_cfg.record_azure_usage(125_000, "2026-12");
+    assert_eq!(usage_cfg.azure_chars_month, "2026-12");
+    assert_eq!(usage_cfg.azure_chars_used, 125_000);
+
+    usage_cfg.record_azure_usage(17_500, "2026-12");
+    assert_eq!(usage_cfg.azure_chars_month, "2026-12");
+    assert_eq!(usage_cfg.azure_chars_used, 142_500);
+
+    // Empty / whitespace month string is safely ignored
+    usage_cfg.record_azure_usage(999, "   ");
+    assert_eq!(usage_cfg.azure_chars_month, "2026-12");
+    assert_eq!(usage_cfg.azure_chars_used, 142_500);
+
+    // Entering a new billing month resets usage cleanly to the new month's count
+    usage_cfg.record_azure_usage(4_200, "2027-01");
+    assert_eq!(usage_cfg.azure_chars_month, "2027-01");
+    assert_eq!(usage_cfg.azure_chars_used, 4_200);
+
+    // Persists through ConfigManager roundtrip
+    mgr.save(&usage_cfg).unwrap();
+    let persisted = mgr.load();
+    assert_eq!(persisted.azure_chars_month, "2027-01");
+    assert_eq!(persisted.azure_chars_used, 4_200);
 }
 
 #[test]
@@ -690,30 +766,38 @@ fn test_is_code_like_single_word_and_lookup_normalization() {
 
 #[test]
 fn test_bundled_noto_sans_font_covers_vietnamese_and_ipa() {
-    let font_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/NotoSans-Regular.ttf");
-    assert!(
-        font_path.exists(),
-        "Expected bundled font at {}",
-        font_path.display()
-    );
-
-    let bytes = fs::read(&font_path).unwrap();
-    assert!(
-        bytes.len() < 600_000,
-        "Bundled font should stay compact (<600KB), got {} bytes",
-        bytes.len()
-    );
-
-    let font = FontRef::try_from_slice(&bytes).expect("valid TTF font");
-    for ch in [
-        'ă', 'â', 'đ', 'ê', 'ô', 'ơ', 'ư', 'ắ', 'ằ', 'ẳ', 'ẵ', 'ặ', 'ệ', 'ự', 'ở', 'Đ', 'Ư', 'Ơ',
-        'ə', 'ʃ', 'ŋ', 'ˈ',
+    for filename in [
+        "NotoSans-Regular.ttf",
+        "NotoSans-Bold.ttf",
+        "NotoSans-Italic.ttf",
     ] {
-        let gid = font.glyph_id(ch);
-        assert_ne!(
-            gid.0, 0,
-            "NotoSans-Regular.ttf is missing glyph for U+{:04X} ('{}')",
-            ch as u32, ch
+        let font_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/fonts")
+            .join(filename);
+        assert!(
+            font_path.exists(),
+            "Expected bundled font at {}",
+            font_path.display()
         );
+
+        let bytes = fs::read(&font_path).unwrap();
+        assert!(
+            bytes.len() < 750_000,
+            "Bundled font {filename} should stay compact (<750KB), got {} bytes",
+            bytes.len()
+        );
+
+        let font = FontRef::try_from_slice(&bytes).expect("valid TTF font");
+        for ch in [
+            'ă', 'â', 'đ', 'ê', 'ô', 'ơ', 'ư', 'ắ', 'ằ', 'ẳ', 'ẵ', 'ặ', 'ệ', 'ự', 'ở', 'Đ', 'Ư',
+            'Ơ', 'ə', 'ʃ', 'ŋ', 'ˈ',
+        ] {
+            let gid = font.glyph_id(ch);
+            assert_ne!(
+                gid.0, 0,
+                "{filename} is missing glyph for U+{:04X} ('{}')",
+                ch as u32, ch
+            );
+        }
     }
 }

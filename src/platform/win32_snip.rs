@@ -30,6 +30,95 @@ pub enum NativeSnipOutcome {
     Error(String),
 }
 
+/// Color specification for the 3-mode flagship Screen Snip Lens (`Obsidian`, `Porcelain`, `Sakura`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiquidSnipTheme {
+    pub idle_veil: [u8; 4],
+    pub focus_veil: [u8; 4],
+    pub hairline_border: [u8; 4],
+    pub bracket_color: [u8; 4],
+    pub pill_bg: [u8; 4],
+    pub pill_border: [u8; 4],
+    pub pill_shadow: [u8; 4],
+    pub pill_text: [u8; 3],
+    pub pill_muted_text: [u8; 3],
+    pub hud_accent_pill_bg: [u8; 4],
+    pub hud_accent_text: [u8; 3],
+    pub hud_sparkle: [u8; 3],
+    pub is_dark: bool,
+}
+
+impl LiquidSnipTheme {
+    /// Obsidian Frost: smoked deep dusk veil, silver-pearl hairline, mint-silver L-brackets,
+    /// dark obsidian floating `W × H` pill and `Dịch ngay · Esc` HUD.
+    pub const fn obsidian() -> Self {
+        Self {
+            idle_veil: [14, 17, 26, 38],
+            focus_veil: [14, 17, 26, 64],
+            hairline_border: [212, 224, 236, 215],
+            bracket_color: [142, 234, 210, 242],
+            pill_bg: [24, 28, 38, 236],
+            pill_border: [255, 255, 255, 42],
+            pill_shadow: [6, 8, 14, 72],
+            pill_text: [238, 243, 250],
+            pill_muted_text: [164, 174, 190],
+            hud_accent_pill_bg: [46, 114, 102, 118],
+            hud_accent_text: [236, 250, 246],
+            hud_sparkle: [142, 236, 212],
+            is_dark: true,
+        }
+    }
+
+    /// Porcelain Milk: airy cool-slate veil, Apple sky-blue thin L-brackets,
+    /// crisp pure-white floating `W × H` pill and `Dịch ngay · Esc` HUD.
+    pub const fn porcelain() -> Self {
+        Self {
+            idle_veil: [24, 34, 52, 30],
+            focus_veil: [24, 34, 52, 48],
+            hairline_border: [88, 166, 255, 212],
+            bracket_color: [10, 132, 255, 240],
+            pill_bg: [252, 253, 255, 246],
+            pill_border: [196, 210, 228, 195],
+            pill_shadow: [18, 28, 46, 42],
+            pill_text: [28, 36, 50],
+            pill_muted_text: [108, 120, 138],
+            hud_accent_pill_bg: [224, 239, 255, 255],
+            hud_accent_text: [16, 86, 178],
+            hud_sparkle: [10, 132, 255],
+            is_dark: false,
+        }
+    }
+
+    /// Sakura Atelier: soft twilight-lavender veil, thin rose-gold L-brackets,
+    /// warm cream-blush floating `W × H` pill and `Dịch ngay · Esc` HUD.
+    pub const fn sakura() -> Self {
+        Self {
+            idle_veil: [52, 44, 68, 38],
+            focus_veil: [52, 44, 68, 62],
+            hairline_border: [236, 178, 172, 224],
+            bracket_color: [224, 160, 154, 242],
+            pill_bg: [253, 246, 244, 246],
+            pill_border: [228, 186, 180, 188],
+            pill_shadow: [42, 28, 38, 46],
+            pill_text: [72, 48, 56],
+            pill_muted_text: [132, 104, 112],
+            hud_accent_pill_bg: [245, 212, 208, 255],
+            hud_accent_text: [86, 44, 54],
+            hud_sparkle: [136, 62, 74],
+            is_dark: false,
+        }
+    }
+
+    /// Resolves a theme name (`obsidian` / `dark`, `porcelain` / `light`, `sakura`) into its snip theme.
+    pub fn from_theme_name(theme: &str) -> Self {
+        match theme.trim().to_ascii_lowercase().as_str() {
+            "porcelain" | "light" => Self::porcelain(),
+            "sakura" | "sakura_atelier" | "blush" => Self::sakura(),
+            _ => Self::obsidian(),
+        }
+    }
+}
+
 /// Returns `true` if this platform provides the native `UpdateLayeredWindow` snip overlay.
 pub const fn supports_native_win32_snip() -> bool {
     cfg!(target_os = "windows")
@@ -37,17 +126,18 @@ pub const fn supports_native_win32_snip() -> bool {
 
 /// Launches the native Win32 Liquid Glass live snip overlay on a dedicated UI thread (Windows only).
 /// Returns `true` if launched, or `false` if already open or unsupported on this OS.
-pub fn launch_native_win32_snip<F>(on_complete: F) -> bool
+pub fn launch_native_win32_snip<F>(theme_name: &str, on_complete: F) -> bool
 where
     F: FnOnce(NativeSnipOutcome) + Send + 'static,
 {
     #[cfg(target_os = "windows")]
     {
-        win32_impl::launch_native_win32_snip(on_complete)
+        let theme = LiquidSnipTheme::from_theme_name(theme_name);
+        win32_impl::launch_native_win32_snip(theme, on_complete)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = on_complete;
+        let _ = (theme_name, on_complete);
         false
     }
 }
@@ -93,12 +183,7 @@ fn blend_premul_bgra(dst: u32, r: u8, g: u8, b: u8, a: u8) -> u32 {
     u32::from_le_bytes([ob, og, or, oa])
 }
 
-/// Renders one complete Liquid Glass snip frame into a premultiplied-BGRA pixel buffer
-/// (`pixels.len() == width * height`) suitable for Win32 `UpdateLayeredWindow(ULW_ALPHA)`.
-///
-/// - `selection`: optional normalized `(x0, y0, x1, y1)` inside `[0..width, 0..height]`.
-/// - `banner_center_x` & `banner_top_y`: anchor for the top floating Liquid Glass hint capsule
-///   (typically centered on the primary monitor).
+/// Renders one complete Liquid Glass snip frame with the default Obsidian theme.
 pub fn render_liquid_glass_snip_frame(
     pixels: &mut [u32],
     width: usize,
@@ -108,16 +193,56 @@ pub fn render_liquid_glass_snip_frame(
     banner_top_y: i32,
     dpi_scale: f32,
 ) {
+    render_liquid_snip_frame(
+        pixels,
+        width,
+        height,
+        selection,
+        banner_center_x,
+        banner_top_y,
+        dpi_scale,
+        &LiquidSnipTheme::obsidian(),
+    );
+}
+
+/// Renders one complete 3-mode flagship Screen Snip Lens frame into a premultiplied-BGRA
+/// pixel buffer (`pixels.len() == width * height`) suitable for Win32 `UpdateLayeredWindow(ULW_ALPHA)`.
+///
+/// - `selection`: optional normalized `(x0, y0, x1, y1)` inside `[0..width, 0..height]`.
+/// - `banner_center_x` & `banner_top_y`: anchor for the top floating hint capsule when idle.
+/// - `theme`: active [`LiquidSnipTheme`] (`Obsidian`, `Porcelain`, or `Sakura`).
+#[allow(clippy::too_many_arguments)]
+pub fn render_liquid_snip_frame(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    selection: Option<(i32, i32, i32, i32)>,
+    banner_center_x: i32,
+    banner_top_y: i32,
+    dpi_scale: f32,
+    theme: &LiquidSnipTheme,
+) {
     if width == 0 || height == 0 || pixels.len() < width * height {
         return;
     }
     let scale = dpi_scale.clamp(1.0, 3.0);
 
-    // Subtle, airy warm-dusk veil (NEVER opaque/black!)
-    let idle_veil = pack_premul_bgra(20, 18, 30, 38);
-    let focus_veil = pack_premul_bgra(18, 16, 28, 68);
-    // Alpha=2 inside cutout: invisible to the eye, 100% live screen underneath, still hit-testable!
-    let clear_lens = pack_premul_bgra(255, 255, 255, 2);
+    let idle_veil = pack_premul_bgra(
+        theme.idle_veil[0],
+        theme.idle_veil[1],
+        theme.idle_veil[2],
+        theme.idle_veil[3],
+    );
+    let focus_veil = pack_premul_bgra(
+        theme.focus_veil[0],
+        theme.focus_veil[1],
+        theme.focus_veil[2],
+        theme.focus_veil[3],
+    );
+    // Crystal-clear unblurred cutout (`alpha == 0`); during drag `SetCapture(hwnd)` holds pointer focus.
+    let clear_lens = pack_premul_bgra(0, 0, 0, 0);
+
+    let mut has_active_selection = false;
 
     if let Some((rx0, ry0, rx1, ry1)) = selection {
         let x0 = rx0.min(rx1).clamp(0, width as i32) as usize;
@@ -126,7 +251,9 @@ pub fn render_liquid_glass_snip_frame(
         let y1 = ry0.max(ry1).clamp(0, height as i32) as usize;
 
         if x1 > x0 + 1 && y1 > y0 + 1 {
-            // Fast row-wise fill: dim outside selection, crystal-clear lens inside
+            has_active_selection = true;
+
+            // Fast row-wise fill: soft veil outside selection, 100% transparent live lens inside
             for y in 0..y0 {
                 let row = &mut pixels[y * width..(y + 1) * width];
                 row.fill(focus_veil);
@@ -142,20 +269,22 @@ pub fn render_liquid_glass_snip_frame(
                 row.fill(focus_veil);
             }
 
-            // Soft sakura-pearl selection frame around the live cutout
-            draw_liquid_glass_selection_frame(pixels, width, height, x0, y0, x1, y1, scale);
+            // Razor-clean hairline border + delicate rounded L-shaped corner brackets
+            draw_snip_selection_frame(pixels, width, height, x0, y0, x1, y1, scale, theme);
 
-            // Compact frosted `W × H` pill above the selection
+            // Floating `W × H` dimension pill above top-left of selection
             let sel_w = x1 - x0;
             let sel_h = y1 - y0;
-            let dim_label = format!("{sel_w} × {sel_h} px");
-            let pill_h = (28.0 * scale).round() as i32;
-            let pill_y = if (y0 as i32) > pill_h + (12.0 * scale) as i32 {
-                y0 as i32 - pill_h - (8.0 * scale).round() as i32
+            let dim_label = format!("{sel_w} × {sel_h}");
+            let font_px = 13.0 * scale;
+            let pill_h = (font_px * 1.15).ceil() as i32 + ((6.0 * scale).round() as i32) * 2;
+            let gap = (10.0 * scale).round() as i32;
+            let pill_y = if (y0 as i32) > pill_h + gap + 6 {
+                y0 as i32 - pill_h - gap
             } else {
-                y0 as i32 + (8.0 * scale).round() as i32
+                y0 as i32 + gap
             };
-            draw_liquid_glass_pill(
+            draw_glass_text_pill(
                 pixels,
                 width,
                 height,
@@ -163,28 +292,31 @@ pub fn render_liquid_glass_snip_frame(
                 pill_y,
                 false,
                 &dim_label,
-                13.0 * scale,
+                font_px,
                 scale,
-                false,
+                (11.0 * scale).round() as i32,
+                (6.0 * scale).round() as i32,
+                (8.0 * scale).round(),
+                theme,
             );
 
-            // Gentle soft-glass indicator right below the box showing where translation will dock
-            let below_y = y1 as i32 + (10.0 * scale).round() as i32;
-            if sel_w >= (68.0 * scale) as usize
-                && sel_h >= (18.0 * scale) as usize
-                && below_y + pill_h + 8 < height as i32
-            {
-                draw_liquid_glass_pill(
+            // Sleek floating `✦ Dịch ngay  ·  Esc` HUD capsule below bottom-right of selection
+            let hud_h = (34.0 * scale).round() as i32;
+            let hud_gap = (12.0 * scale).round() as i32;
+            if sel_w >= (96.0 * scale) as usize && sel_h >= (24.0 * scale) as usize {
+                let hud_y = if (y1 as i32) + hud_gap + hud_h + 6 < height as i32 {
+                    y1 as i32 + hud_gap
+                } else {
+                    (y0 as i32 - hud_h - hud_gap).max(8)
+                };
+                draw_action_hud_bar(
                     pixels,
                     width,
                     height,
-                    x0 as i32,
-                    below_y,
-                    false,
-                    "Thả chuột • bản dịch hiện ngay bên dưới",
-                    12.5 * scale,
+                    x1 as i32,
+                    hud_y,
                     scale,
-                    true,
+                    theme,
                 );
             }
         } else {
@@ -194,23 +326,28 @@ pub fn render_liquid_glass_snip_frame(
         pixels[..width * height].fill(idle_veil);
     }
 
-    // Floating top soft-frosted instruction capsule
-    draw_liquid_glass_pill(
-        pixels,
-        width,
-        height,
-        banner_center_x,
-        banner_top_y,
-        true,
-        "Kéo khoanh vùng chữ cần dịch  •  ESC hoặc Chuột phải để hủy",
-        14.0 * scale,
-        scale,
-        false,
-    );
+    // Floating top soft-frosted instruction capsule (shown cleanly when idle before dragging)
+    if !has_active_selection && banner_top_y >= 0 {
+        draw_glass_text_pill(
+            pixels,
+            width,
+            height,
+            banner_center_x,
+            banner_top_y,
+            true,
+            "Kéo khoanh vùng chữ cần dịch  ·  Esc hoặc Chuột phải để hủy",
+            13.5 * scale,
+            scale,
+            (16.0 * scale).round() as i32,
+            (8.0 * scale).round() as i32,
+            (16.0 * scale).round(),
+            theme,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_liquid_glass_selection_frame(
+fn draw_snip_selection_frame(
     pixels: &mut [u32],
     width: usize,
     height: usize,
@@ -219,29 +356,11 @@ fn draw_liquid_glass_selection_frame(
     x1: usize,
     y1: usize,
     scale: f32,
+    theme: &LiquidSnipTheme,
 ) {
-    let glow_px = (2.0 * scale).round().max(1.0) as i32;
-    let border_px = (2.0 * scale).round().max(1.0) as i32;
-
-    // 1. Subtle soft sakura-rose outer halo (calm & legible on light or dark windows)
-    for d in 1..=glow_px {
-        let a = (52 - (d * 18).min(38)).max(12) as u8;
-        stroke_rect_alpha(
-            pixels,
-            width,
-            height,
-            x0 as i32 - d,
-            y0 as i32 - d,
-            x1 as i32 + d,
-            y1 as i32 + d,
-            238,
-            132,
-            174,
-            a,
-        );
-    }
-
-    // 2. Crisp pastel sakura-pearl border
+    // 1. Crisp hairline selection border hugging the cutout edge
+    let [hr, hg, hb, ha] = theme.hairline_border;
+    let border_px = (1.5 * scale).round().max(1.0) as i32;
     for d in 0..border_px {
         stroke_rect_alpha(
             pixels,
@@ -251,39 +370,184 @@ fn draw_liquid_glass_selection_frame(
             y0 as i32 - d,
             x1 as i32 + d,
             y1 as i32 + d,
-            246,
-            162,
-            196,
-            238,
+            hr,
+            hg,
+            hb,
+            ha,
         );
     }
 
-    // 3. Clean warm-pearl L-shaped corner brackets
-    let arm_x = (((x1 - x0) as f32 * 0.24).clamp(8.0 * scale, 18.0 * scale)).round() as i32;
-    let arm_y = (((y1 - y0) as f32 * 0.24).clamp(8.0 * scale, 18.0 * scale)).round() as i32;
-    let thick = (3.0 * scale).round().max(2.0) as i32;
+    // 2. Delicate rounded L-shaped corner brackets offset slightly outside the hairline frame
+    let offset = (4.0 * scale).round();
+    let arm_x = (((x1 - x0) as f32 * 0.22).clamp(11.0 * scale, 18.0 * scale)).round();
+    let arm_y = (((y1 - y0) as f32 * 0.22).clamp(11.0 * scale, 18.0 * scale)).round();
+    let half_thick = (0.95 * scale).max(0.85);
+    let corner_r = 5.5 * scale;
 
-    let bx0 = x0 as i32 - 1;
-    let by0 = y0 as i32 - 1;
-    let bx1 = x1 as i32 + 1;
-    let by1 = y1 as i32 + 1;
+    let bx0 = x0 as f32 - offset;
+    let by0 = y0 as f32 - offset;
+    let bx1 = x1 as f32 + offset;
+    let by1 = y1 as f32 + offset;
+    let cx = (bx0 + bx1) * 0.5;
+    let cy = (by0 + by1) * 0.5;
+    let hx = (bx1 - bx0) * 0.5;
+    let hy = (by1 - by0) * 0.5;
 
-    // Top-left
-    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + arm_x, by0 + thick, 234, 114, 158, 250);
-    fill_rect_blend(pixels, width, height, bx0, by0, bx0 + thick, by0 + arm_y, 234, 114, 158, 250);
-    // Top-right
-    fill_rect_blend(pixels, width, height, bx1 - arm_x, by0, bx1, by0 + thick, 234, 114, 158, 250);
-    fill_rect_blend(pixels, width, height, bx1 - thick, by0, bx1, by0 + arm_y, 234, 114, 158, 250);
-    // Bottom-left
-    fill_rect_blend(pixels, width, height, bx0, by1 - thick, bx0 + arm_x, by1, 234, 114, 158, 250);
-    fill_rect_blend(pixels, width, height, bx0, by1 - arm_y, bx0 + thick, by1, 234, 114, 158, 250);
-    // Bottom-right
-    fill_rect_blend(pixels, width, height, bx1 - arm_x, by1 - thick, bx1, by1, 234, 114, 158, 250);
-    fill_rect_blend(pixels, width, height, bx1 - thick, by1 - arm_y, bx1, by1, 234, 114, 158, 250);
+    let [br, bg, bb, ba] = theme.bracket_color;
+    let margin = (half_thick + 2.0).ceil() as i32;
+
+    let corners = [
+        (
+            (bx0 - margin as f32) as i32,
+            (by0 - margin as f32) as i32,
+            (bx0 + arm_x + margin as f32) as i32,
+            (by0 + arm_y + margin as f32) as i32,
+        ),
+        (
+            (bx1 - arm_x - margin as f32) as i32,
+            (by0 - margin as f32) as i32,
+            (bx1 + margin as f32) as i32,
+            (by0 + arm_y + margin as f32) as i32,
+        ),
+        (
+            (bx0 - margin as f32) as i32,
+            (by1 - arm_y - margin as f32) as i32,
+            (bx0 + arm_x + margin as f32) as i32,
+            (by1 + margin as f32) as i32,
+        ),
+        (
+            (bx1 - arm_x - margin as f32) as i32,
+            (by1 - arm_y - margin as f32) as i32,
+            (bx1 + margin as f32) as i32,
+            (by1 + margin as f32) as i32,
+        ),
+    ];
+
+    for (rx0, ry0, rx1, ry1) in corners {
+        let min_x = rx0.max(0).min(width as i32 - 1);
+        let max_x = rx1.max(0).min(width as i32 - 1);
+        let min_y = ry0.max(0).min(height as i32 - 1);
+        let max_y = ry1.max(0).min(height as i32 - 1);
+
+        for py in min_y..=max_y {
+            let fy = py as f32 + 0.5;
+            // Smooth fade-off at the tips of the vertical arms
+            let dist_from_top = fy - by0;
+            let dist_from_bot = by1 - fy;
+            let tip_y = (arm_y - dist_from_top.min(dist_from_bot)).clamp(0.0, 1.5) / 1.5;
+
+            let row_off = py as usize * width;
+            for px in min_x..=max_x {
+                let fx = px as f32 + 0.5;
+                let dist_from_left = fx - bx0;
+                let dist_from_right = bx1 - fx;
+                let tip_x = (arm_x - dist_from_left.min(dist_from_right)).clamp(0.0, 1.5) / 1.5;
+                let tip_cov = tip_x.min(tip_y);
+                if tip_cov <= 0.01 {
+                    continue;
+                }
+
+                let d = sd_rounded_box(fx - cx, fy - cy, hx, hy, corner_r);
+                let stroke_cov = (half_thick + 0.75 - d.abs()).clamp(0.0, 1.0);
+                let cov = stroke_cov * tip_cov;
+                if cov > 0.02 {
+                    let a = (ba as f32 * cov).round() as u8;
+                    let idx = row_off + px as usize;
+                    pixels[idx] = blend_premul_bgra(pixels[idx], br, bg, bb, a);
+                }
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_liquid_glass_pill(
+fn draw_rounded_glass_box(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    radius: f32,
+    scale: f32,
+    bg: [u8; 4],
+    border: [u8; 4],
+    shadow: [u8; 4],
+    is_dark: bool,
+) {
+    let box_w = (x1 - x0).max(1);
+    let box_h = (y1 - y0).max(1);
+    let cx = (x0 + x1) as f32 * 0.5;
+    let cy = (y0 + y1) as f32 * 0.5;
+    let hx = box_w as f32 * 0.5;
+    let hy = box_h as f32 * 0.5;
+    let r = radius.min(hx).min(hy);
+    let shadow_spread = 6.0 * scale;
+    let shadow_y_off = 2.0 * scale;
+
+    let min_x = (x0 - shadow_spread.ceil() as i32 - 1).max(0);
+    let max_x = (x1 + shadow_spread.ceil() as i32 + 1).min(width as i32 - 1);
+    let min_y = (y0 - shadow_spread.ceil() as i32).max(0);
+    let max_y = (y1 + shadow_spread.ceil() as i32 + 3).min(height as i32 - 1);
+
+    for py in min_y..=max_y {
+        let fy = py as f32 + 0.5 - cy;
+        let norm_y = ((py - y0) as f32 / box_h as f32).clamp(0.0, 1.0);
+        let row_off = py as usize * width;
+        for px in min_x..=max_x {
+            let fx = px as f32 + 0.5 - cx;
+            let dist = sd_rounded_box(fx, fy, hx, hy, r);
+            let idx = row_off + px as usize;
+
+            if dist > 0.0 {
+                // Soft ambient shadow offset slightly downward
+                let sdist = sd_rounded_box(fx, fy - shadow_y_off, hx, hy, r);
+                if sdist < shadow_spread && shadow[3] > 0 {
+                    let t = (1.0 - (sdist.max(0.0) / shadow_spread)).powf(2.0);
+                    let sa = (shadow[3] as f32 * t).round() as u8;
+                    pixels[idx] =
+                        blend_premul_bgra(pixels[idx], shadow[0], shadow[1], shadow[2], sa);
+                }
+                continue;
+            }
+
+            let cov = (-dist).clamp(0.0, 1.0);
+            let top_lift = if is_dark {
+                (1.0 - norm_y).powf(1.6) * 8.0
+            } else {
+                (1.0 - norm_y).powf(1.6) * 3.0
+            };
+            let mut cr = (bg[0] as f32 + top_lift).min(255.0);
+            let mut cg = (bg[1] as f32 + top_lift).min(255.0);
+            let mut cb = (bg[2] as f32 + top_lift).min(255.0);
+            let mut ca = bg[3] as f32;
+
+            // Delicate hairline rim
+            let edge = -dist;
+            let rim_w = 1.15 * scale;
+            if edge < rim_w && border[3] > 0 {
+                let rt = (1.0 - edge / rim_w).clamp(0.0, 1.0) * (border[3] as f32 / 255.0);
+                cr = cr * (1.0 - rt) + border[0] as f32 * rt;
+                cg = cg * (1.0 - rt) + border[1] as f32 * rt;
+                cb = cb * (1.0 - rt) + border[2] as f32 * rt;
+                ca = ca.max(border[3] as f32 * 0.9);
+            }
+
+            let final_a = (ca * cov).clamp(0.0, 255.0).round() as u8;
+            pixels[idx] = blend_premul_bgra(
+                pixels[idx],
+                cr.clamp(0.0, 255.0) as u8,
+                cg.clamp(0.0, 255.0) as u8,
+                cb.clamp(0.0, 255.0) as u8,
+                final_a,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_glass_text_pill(
     pixels: &mut [u32],
     width: usize,
     height: usize,
@@ -293,14 +557,14 @@ fn draw_liquid_glass_pill(
     text: &str,
     font_px: f32,
     scale: f32,
-    warm_accent: bool,
+    pad_x: i32,
+    pad_y: i32,
+    radius: f32,
+    theme: &LiquidSnipTheme,
 ) {
     let text_w = measure_text_width(text, font_px);
-    let pad_x = (15.0 * scale).round() as i32;
-    let pad_y = (7.0 * scale).round() as i32;
-    let pill_w = (text_w.ceil() as i32 + pad_x * 2).max((56.0 * scale) as i32);
-    let pill_h = (font_px * 1.18).ceil() as i32 + pad_y * 2;
-    let radius = (pill_h as f32 * 0.48).min(18.0 * scale);
+    let pill_w = (text_w.ceil() as i32 + pad_x * 2).max((54.0 * scale) as i32);
+    let pill_h = (font_px * 1.15).ceil() as i32 + pad_y * 2;
 
     let left = if center_horizontally {
         anchor_x - pill_w / 2
@@ -310,83 +574,187 @@ fn draw_liquid_glass_pill(
     .clamp(8, (width as i32 - pill_w - 8).max(8));
     let top = top_y.clamp(8, (height as i32 - pill_h - 8).max(8));
 
-    let x0 = left;
-    let y0 = top;
-    let x1 = left + pill_w;
-    let y1 = top + pill_h;
-    let cx = (x0 + x1) as f32 * 0.5;
-    let cy = (y0 + y1) as f32 * 0.5;
-    let hx = pill_w as f32 * 0.5;
-    let hy = pill_h as f32 * 0.5;
+    draw_rounded_glass_box(
+        pixels,
+        width,
+        height,
+        left,
+        top,
+        left + pill_w,
+        top + pill_h,
+        radius,
+        scale,
+        theme.pill_bg,
+        theme.pill_border,
+        theme.pill_shadow,
+        theme.is_dark,
+    );
 
-    let min_x = (x0 - 4).max(0);
-    let max_x = (x1 + 4).min(width as i32 - 1);
-    let min_y = (y0 - 4).max(0);
-    let max_y = (y1 + 4).min(height as i32 - 1);
+    let cy = top as f32 + pill_h as f32 * 0.5;
+    let text_x = (left + pad_x) as f32;
+    draw_text_premul_bgra(
+        pixels,
+        width,
+        height,
+        text_x,
+        cy,
+        text,
+        font_px,
+        theme.pill_text[0],
+        theme.pill_text[1],
+        theme.pill_text[2],
+    );
+}
+
+/// Draws the flagship bottom-right `✦ Dịch ngay  ·  Esc` HUD capsule matching Concept C.
+fn draw_action_hud_bar(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    right_anchor_x: i32,
+    top_y: i32,
+    scale: f32,
+    theme: &LiquidSnipTheme,
+) {
+    let font_px = 13.0 * scale;
+    let action_label = "Dịch ngay";
+    let esc_label = "·  Esc";
+
+    let action_w = measure_text_width(action_label, font_px);
+    let esc_w = measure_text_width(esc_label, font_px);
+
+    let sparkle_w = 14.0 * scale;
+    let inner_pad_x = (10.0 * scale).round() as i32;
+    let outer_pad_x = (5.0 * scale).round() as i32;
+    let outer_pad_y = (5.0 * scale).round() as i32;
+    let esc_gap = (10.0 * scale).round() as i32;
+    let esc_right_pad = (12.0 * scale).round() as i32;
+
+    let inner_pill_w = (sparkle_w + action_w).ceil() as i32 + inner_pad_x * 2;
+    let inner_pill_h = (25.0 * scale).round() as i32;
+    let hud_w = outer_pad_x + inner_pill_w + esc_gap + esc_w.ceil() as i32 + esc_right_pad;
+    let hud_h = inner_pill_h + outer_pad_y * 2;
+
+    let left = (right_anchor_x - hud_w).clamp(8, (width as i32 - hud_w - 8).max(8));
+    let top = top_y.clamp(8, (height as i32 - hud_h - 8).max(8));
+
+    // Outer frosted capsule
+    draw_rounded_glass_box(
+        pixels,
+        width,
+        height,
+        left,
+        top,
+        left + hud_w,
+        top + hud_h,
+        (11.0 * scale).round(),
+        scale,
+        theme.pill_bg,
+        theme.pill_border,
+        theme.pill_shadow,
+        theme.is_dark,
+    );
+
+    // Inner soft accent pill (`✦ Dịch ngay`)
+    let ix0 = left + outer_pad_x;
+    let iy0 = top + outer_pad_y;
+    let ix1 = ix0 + inner_pill_w;
+    let iy1 = iy0 + inner_pill_h;
+    draw_rounded_glass_box(
+        pixels,
+        width,
+        height,
+        ix0,
+        iy0,
+        ix1,
+        iy1,
+        (7.5 * scale).round(),
+        scale,
+        theme.hud_accent_pill_bg,
+        [0, 0, 0, 0],
+        [0, 0, 0, 0],
+        theme.is_dark,
+    );
+
+    let cy = top as f32 + hud_h as f32 * 0.5;
+    // Crisp anti-aliased 4-point sparkle icon (no emoji font dependency!)
+    draw_sparkle_icon(
+        pixels,
+        width,
+        height,
+        ix0 as f32 + inner_pad_x as f32 + 4.5 * scale,
+        cy,
+        4.6 * scale,
+        theme.hud_sparkle,
+    );
+    draw_sparkle_icon(
+        pixels,
+        width,
+        height,
+        ix0 as f32 + inner_pad_x as f32 + 9.2 * scale,
+        cy - 3.6 * scale,
+        2.2 * scale,
+        theme.hud_sparkle,
+    );
+
+    draw_text_premul_bgra(
+        pixels,
+        width,
+        height,
+        ix0 as f32 + inner_pad_x as f32 + sparkle_w,
+        cy,
+        action_label,
+        font_px,
+        theme.hud_accent_text[0],
+        theme.hud_accent_text[1],
+        theme.hud_accent_text[2],
+    );
+
+    draw_text_premul_bgra(
+        pixels,
+        width,
+        height,
+        (ix1 + esc_gap) as f32,
+        cy,
+        esc_label,
+        font_px,
+        theme.pill_muted_text[0],
+        theme.pill_muted_text[1],
+        theme.pill_muted_text[2],
+    );
+}
+
+/// Draws a crisp anti-aliased 4-point sparkle star (`✦`) into the premultiplied-BGRA buffer.
+fn draw_sparkle_icon(
+    pixels: &mut [u32],
+    width: usize,
+    height: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: [u8; 3],
+) {
+    let pad = (radius + 2.0).ceil() as i32;
+    let min_x = (cx.floor() as i32 - pad).max(0);
+    let max_x = (cx.ceil() as i32 + pad).min(width as i32 - 1);
+    let min_y = (cy.floor() as i32 - pad).max(0);
+    let max_y = (cy.ceil() as i32 + pad).min(height as i32 - 1);
 
     for py in min_y..=max_y {
-        let fy = py as f32 + 0.5 - cy;
-        let norm_y = ((py - y0) as f32 / pill_h.max(1) as f32).clamp(0.0, 1.0);
+        let dy = ((py as f32 + 0.5 - cy) / radius).abs();
         let row_off = py as usize * width;
         for px in min_x..=max_x {
-            let fx = px as f32 + 0.5 - cx;
-            let dist = sd_rounded_box(fx, fy, hx, hy, radius);
-            if dist > 2.5 {
-                continue;
+            let dx = ((px as f32 + 0.5 - cx) / radius).abs();
+            // Astroid / 4-point star shape: dx^0.62 + dy^0.62 <= 1.0
+            let metric = dx.powf(0.62) + dy.powf(0.62);
+            let cov = ((1.06 - metric) * (radius * 0.9)).clamp(0.0, 1.0);
+            if cov > 0.02 {
+                let a = (cov * 245.0).round() as u8;
+                let idx = row_off + px as usize;
+                pixels[idx] = blend_premul_bgra(pixels[idx], color[0], color[1], color[2], a);
             }
-
-            let idx = row_off + px as usize;
-            if dist > 0.0 {
-                // Soft neutral ambient drop shadow
-                let glow = (1.0 - dist / 2.5).powf(1.8);
-                let ga = (glow * 46.0).round() as u8;
-                pixels[idx] = blend_premul_bgra(pixels[idx], 10, 8, 18, ga);
-                continue;
-            }
-
-            let cov = (-dist).clamp(0.0, 1.0);
-            // Smooth matte-velvet soft glass capsule (zero harsh white glare!)
-            let top_lift = (1.0 - norm_y).powf(1.5);
-            let mut r = 29.0 + top_lift * 10.0;
-            let mut g = 28.0 + top_lift * 9.0;
-            let mut b = 42.0 + top_lift * 13.0;
-            let mut a = 224.0;
-
-            // Delicate hairline warm-pearl / soft-sakura border
-            let edge = -dist;
-            let rim_w = 1.2 * scale;
-            if edge < rim_w {
-                let rt = (1.0 - edge / rim_w).clamp(0.0, 1.0) * 0.34;
-                let (rr, rg, rb) = if warm_accent {
-                    (246.0, 168.0, 200.0)
-                } else {
-                    (255.0, 246.0, 252.0)
-                };
-                r = r * (1.0 - rt) + rr * rt;
-                g = g * (1.0 - rt) + rg * rt;
-                b = b * (1.0 - rt) + rb * rt;
-                a = (a + 18.0 * rt).min(244.0);
-            }
-
-            let final_a = (a * cov).clamp(0.0, 255.0).round() as u8;
-            pixels[idx] = blend_premul_bgra(
-                pixels[idx],
-                r.clamp(0.0, 255.0) as u8,
-                g.clamp(0.0, 255.0) as u8,
-                b.clamp(0.0, 255.0) as u8,
-                final_a,
-            );
         }
     }
-
-    // Crisp anti-aliased Vietnamese text centered vertically inside the soft glass capsule
-    let text_x = (left + pad_x) as f32;
-    let (tr, tg, tb) = if warm_accent {
-        (255, 224, 238)
-    } else {
-        (249, 246, 253)
-    };
-    draw_text_premul_bgra(pixels, width, height, text_x, cy, text, font_px, tr, tg, tb);
 }
 
 #[inline]
@@ -553,7 +921,7 @@ mod win32_impl {
         WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
-    use super::{render_liquid_glass_snip_frame, NativeSnipOutcome};
+    use super::{render_liquid_snip_frame, LiquidSnipTheme, NativeSnipOutcome};
     use crate::models::ScreenRect;
     use crate::platform::ScreenCapture;
 
@@ -575,6 +943,7 @@ mod win32_impl {
         banner_cx: i32,
         banner_ty: i32,
         dpi_scale: f32,
+        theme: LiquidSnipTheme,
         mem_dc: HDC,
         pixels: *mut u32,
         cursor: HCURSOR,
@@ -600,7 +969,7 @@ mod win32_impl {
             } else {
                 None
             };
-            render_liquid_glass_snip_frame(
+            render_liquid_snip_frame(
                 slice,
                 self.vw as usize,
                 self.vh as usize,
@@ -608,6 +977,7 @@ mod win32_impl {
                 self.banner_cx,
                 self.banner_ty,
                 self.dpi_scale,
+                &self.theme,
             );
 
             let dst_pt = POINT {
@@ -639,7 +1009,7 @@ mod win32_impl {
         }
     }
 
-    pub fn launch_native_win32_snip<F>(on_complete: F) -> bool
+    pub fn launch_native_win32_snip<F>(theme: LiquidSnipTheme, on_complete: F) -> bool
     where
         F: FnOnce(NativeSnipOutcome) + Send + 'static,
     {
@@ -654,7 +1024,7 @@ mod win32_impl {
             .name("pili-win32-snip".to_string())
             .spawn(move || {
                 let _guard = SnipGuard;
-                let outcome = run_layered_snip_modal();
+                let outcome = run_layered_snip_modal(theme);
                 on_complete(outcome);
             });
 
@@ -665,7 +1035,7 @@ mod win32_impl {
         true
     }
 
-    fn run_layered_snip_modal() -> NativeSnipOutcome {
+    fn run_layered_snip_modal(theme: LiquidSnipTheme) -> NativeSnipOutcome {
         // SAFETY: Standard Win32 per-pixel alpha layered window on a dedicated thread.
         unsafe {
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -747,6 +1117,7 @@ mod win32_impl {
                 banner_cx,
                 banner_ty,
                 dpi_scale,
+                theme,
                 mem_dc,
                 pixels: bits_ptr.cast::<u32>(),
                 cursor,
@@ -957,18 +1328,35 @@ mod tests {
         let h = 360usize;
         let mut buf = vec![0u32; w * h];
 
-        render_liquid_glass_snip_frame(&mut buf, w, h, Some((120, 90, 440, 170)), 320, 18, 1.0);
+        for (name, expected_veil_alpha) in [("obsidian", 64u8), ("porcelain", 48u8), ("sakura", 62u8)]
+        {
+            let theme = LiquidSnipTheme::from_theme_name(name);
+            render_liquid_snip_frame(
+                &mut buf,
+                w,
+                h,
+                Some((120, 90, 440, 170)),
+                320,
+                18,
+                1.0,
+                &theme,
+            );
 
-        // Outside selection must be translucent dim (alpha == 68, never opaque pitch black!)
-        let corner = buf[0].to_le_bytes();
-        assert_eq!(corner[3], 68);
+            // Outside selection must be translucent dim (never opaque pitch black!)
+            let corner = buf[0].to_le_bytes();
+            assert_eq!(corner[3], expected_veil_alpha, "theme={name}");
 
-        // Inside selection cutout must be crystal-clear live lens (alpha == 2)
-        let center = buf[130 * w + 280].to_le_bytes();
-        assert_eq!(center[3], 2);
+            // Inside selection cutout must be crystal-clear live lens (cutout_alpha == 0)
+            let center = buf[130 * w + 280].to_le_bytes();
+            assert_eq!(center[3], 0, "theme={name}");
 
-        // Luminous glass border right along top edge of selection must be bright & crisp
-        let border = buf[90 * w + 280].to_le_bytes();
-        assert!(border[3] >= 220, "expected bright Liquid Glass border, got alpha={}", border[3]);
+            // Hairline border right along top edge of selection must be crisp & visible
+            let border = buf[90 * w + 280].to_le_bytes();
+            assert!(
+                border[3] >= 200,
+                "expected crisp snip border for theme={name}, got alpha={}",
+                border[3]
+            );
+        }
     }
 }

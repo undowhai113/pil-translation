@@ -8,7 +8,7 @@
 //! - **Linux / macOS**: Wraps `tray-icon`, cleanly degrading to a no-op in headless sessions.
 
 /// Semantic actions emitted when the user interacts with the system tray menu or icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TrayAction {
     Snip,
     Clipboard,
@@ -17,11 +17,23 @@ pub enum TrayAction {
     History,
     CycleAvatar,
     ToggleGhost,
+    SetTheme(String),
     Settings,
     /// Left-clicking the tray icon or re-launching the app brings Pili onto the visible screen.
     BringPetToFront,
     TogglePetVisible,
     Quit,
+}
+
+/// Alias for [`TrayAction`] for callers referring to tray events.
+pub type TrayEvent = TrayAction;
+
+fn normalize_theme_key(theme: &str) -> &'static str {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "porcelain" | "light" => "porcelain",
+        "sakura" | "sakura_atelier" | "blush" => "sakura",
+        _ => "obsidian",
+    }
 }
 
 fn format_label(title: &str, shortcut: &str) -> String {
@@ -103,7 +115,7 @@ mod win32_tray {
         WS_OVERLAPPED,
     };
 
-    use super::{format_label, SingleInstanceGuard, TrayAction};
+    use super::{format_label, normalize_theme_key, SingleInstanceGuard, TrayAction};
     use crate::models::AppConfig;
 
     const TRAY_WINDOW_CLASS: &str = "PiliTranslatorTrayWindowClass";
@@ -122,6 +134,9 @@ mod win32_tray {
     const CMD_SETTINGS: u32 = 1008;
     const CMD_TOGGLE_PET: u32 = 1009;
     const CMD_QUIT: u32 = 1010;
+    const CMD_THEME_OBSIDIAN: u32 = 1012;
+    const CMD_THEME_PORCELAIN: u32 = 1013;
+    const CMD_THEME_SAKURA: u32 = 1014;
 
     fn to_wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -176,6 +191,7 @@ mod win32_tray {
         quick_input: String,
         ghost: String,
         ghost_checked: bool,
+        active_theme: &'static str,
         pet_visible: bool,
     }
 
@@ -185,9 +201,13 @@ mod win32_tray {
                 snip: format_label("Khoanh vùng dịch", &config.hotkey_snip),
                 clipboard: format_label("Dịch Clipboard", &config.hotkey_clipboard),
                 live_box: format_label("Khung phụ đề Live", &config.hotkey_live_box),
-                quick_input: format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input),
+                quick_input: format_label(
+                    "Tra từ & Dịch nhanh (Việt ↔ Anh)",
+                    &config.hotkey_quick_input,
+                ),
                 ghost: format_label("Chế độ Ghost", &config.hotkey_ghost),
                 ghost_checked: config.ghost_mode,
+                active_theme: normalize_theme_key(&config.theme),
                 pet_visible: true,
             }
         }
@@ -313,9 +333,19 @@ mod win32_tray {
                 guard.snip = format_label("Khoanh vùng dịch", &config.hotkey_snip);
                 guard.clipboard = format_label("Dịch Clipboard", &config.hotkey_clipboard);
                 guard.live_box = format_label("Khung phụ đề Live", &config.hotkey_live_box);
-                guard.quick_input = format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input);
+                guard.quick_input = format_label(
+                    "Tra từ & Dịch nhanh (Việt ↔ Anh)",
+                    &config.hotkey_quick_input,
+                );
                 guard.ghost = format_label("Chế độ Ghost", &config.hotkey_ghost);
                 guard.ghost_checked = config.ghost_mode;
+                guard.active_theme = normalize_theme_key(&config.theme);
+            }
+        }
+
+        pub fn set_theme(&self, theme: &str) {
+            if let Ok(mut guard) = self.labels.lock() {
+                guard.active_theme = normalize_theme_key(theme);
             }
         }
 
@@ -514,12 +544,31 @@ mod win32_tray {
         append_item(hmenu, CMD_BRING_FRONT, "Hiện / Đưa Pet về màn hình", false);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         append_item(hmenu, CMD_SNIP, &labels.snip, false);
+        append_item(hmenu, CMD_QUICK_INPUT, &labels.quick_input, false);
         append_item(hmenu, CMD_CLIPBOARD, &labels.clipboard, false);
         append_item(hmenu, CMD_LIVE_BOX, &labels.live_box, false);
-        append_item(hmenu, CMD_QUICK_INPUT, &labels.quick_input, false);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(hmenu, CMD_HISTORY, "Lịch sử & Sổ từ", false);
+        append_item(
+            hmenu,
+            CMD_THEME_OBSIDIAN,
+            "Giao diện: Obsidian Frost",
+            labels.active_theme == "obsidian",
+        );
+        append_item(
+            hmenu,
+            CMD_THEME_PORCELAIN,
+            "Giao diện: Porcelain Milk",
+            labels.active_theme == "porcelain",
+        );
+        append_item(
+            hmenu,
+            CMD_THEME_SAKURA,
+            "Giao diện: Sakura Atelier",
+            labels.active_theme == "sakura",
+        );
+        let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
         append_item(hmenu, CMD_CYCLE_AVATAR, "Đổi Avatar WLOP tiếp theo", false);
+        append_item(hmenu, CMD_HISTORY, "Lịch sử & Sổ từ", false);
         append_item(hmenu, CMD_GHOST, &labels.ghost, labels.ghost_checked);
         append_item(hmenu, CMD_SETTINGS, "Cài đặt, Avatar & Azure F0", false);
         let _ = AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -527,9 +576,9 @@ mod win32_tray {
             hmenu,
             CMD_TOGGLE_PET,
             if labels.pet_visible {
-                "Ẩn Pet xuống khay"
+                "Ẩn Pili xuống khay"
             } else {
-                "Hiện Pet"
+                "Hiện Pili"
             },
             false,
         );
@@ -556,6 +605,9 @@ mod win32_tray {
             CMD_CLIPBOARD => Some(TrayAction::Clipboard),
             CMD_LIVE_BOX => Some(TrayAction::LiveBox),
             CMD_QUICK_INPUT => Some(TrayAction::QuickInput),
+            CMD_THEME_OBSIDIAN => Some(TrayAction::SetTheme("obsidian".to_string())),
+            CMD_THEME_PORCELAIN => Some(TrayAction::SetTheme("porcelain".to_string())),
+            CMD_THEME_SAKURA => Some(TrayAction::SetTheme("sakura".to_string())),
             CMD_HISTORY => Some(TrayAction::History),
             CMD_CYCLE_AVATAR => Some(TrayAction::CycleAvatar),
             CMD_GHOST => Some(TrayAction::ToggleGhost),
@@ -633,7 +685,7 @@ mod non_windows_tray {
     use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-    use super::{format_label, TrayAction};
+    use super::{format_label, normalize_theme_key, TrayAction};
     use crate::models::AppConfig;
 
     /// Manages the native OS tray icon and Vietnamese context menu.
@@ -646,6 +698,9 @@ mod non_windows_tray {
         clipboard_item: MenuItem,
         live_box_item: MenuItem,
         quick_input_item: MenuItem,
+        theme_obsidian_item: CheckMenuItem,
+        theme_porcelain_item: CheckMenuItem,
+        theme_sakura_item: CheckMenuItem,
         ghost_item: CheckMenuItem,
         toggle_pet_item: MenuItem,
     }
@@ -658,6 +713,7 @@ mod non_windows_tray {
         ) -> Self {
             let menu = Menu::new();
             let mut action_map = HashMap::new();
+            let active_theme = normalize_theme_key(&config.theme);
 
             let bring_front_item = MenuItem::new("Hiện / Đưa Pet về màn hình", true, None);
             let snip_item = MenuItem::new(
@@ -676,8 +732,29 @@ mod non_windows_tray {
                 None,
             );
             let quick_input_item = MenuItem::new(
-                format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input),
+                format_label(
+                    "Tra từ & Dịch nhanh (Việt ↔ Anh)",
+                    &config.hotkey_quick_input,
+                ),
                 true,
+                None,
+            );
+            let theme_obsidian_item = CheckMenuItem::new(
+                "Giao diện: Obsidian Frost",
+                true,
+                active_theme == "obsidian",
+                None,
+            );
+            let theme_porcelain_item = CheckMenuItem::new(
+                "Giao diện: Porcelain Milk",
+                true,
+                active_theme == "porcelain",
+                None,
+            );
+            let theme_sakura_item = CheckMenuItem::new(
+                "Giao diện: Sakura Atelier",
+                true,
+                active_theme == "sakura",
                 None,
             );
             let history_item = MenuItem::new("Lịch sử & Sổ từ", true, None);
@@ -689,7 +766,7 @@ mod non_windows_tray {
                 None,
             );
             let settings_item = MenuItem::new("Cài đặt, Avatar & Azure F0", true, None);
-            let toggle_pet_item = MenuItem::new("Ẩn Pet xuống khay", true, None);
+            let toggle_pet_item = MenuItem::new("Ẩn Pili xuống khay", true, None);
             let quit_item = MenuItem::new("Thoát Pili", true, None);
 
             action_map.insert(bring_front_item.id().clone(), TrayAction::BringPetToFront);
@@ -697,6 +774,18 @@ mod non_windows_tray {
             action_map.insert(clipboard_item.id().clone(), TrayAction::Clipboard);
             action_map.insert(live_box_item.id().clone(), TrayAction::LiveBox);
             action_map.insert(quick_input_item.id().clone(), TrayAction::QuickInput);
+            action_map.insert(
+                theme_obsidian_item.id().clone(),
+                TrayAction::SetTheme("obsidian".to_string()),
+            );
+            action_map.insert(
+                theme_porcelain_item.id().clone(),
+                TrayAction::SetTheme("porcelain".to_string()),
+            );
+            action_map.insert(
+                theme_sakura_item.id().clone(),
+                TrayAction::SetTheme("sakura".to_string()),
+            );
             action_map.insert(history_item.id().clone(), TrayAction::History);
             action_map.insert(cycle_avatar_item.id().clone(), TrayAction::CycleAvatar);
             action_map.insert(ghost_item.id().clone(), TrayAction::ToggleGhost);
@@ -707,20 +796,25 @@ mod non_windows_tray {
             let sep0 = PredefinedMenuItem::separator();
             let sep1 = PredefinedMenuItem::separator();
             let sep2 = PredefinedMenuItem::separator();
+            let sep3 = PredefinedMenuItem::separator();
 
             let _ = menu.append_items(&[
                 &bring_front_item,
                 &sep0,
                 &snip_item,
+                &quick_input_item,
                 &clipboard_item,
                 &live_box_item,
-                &quick_input_item,
                 &sep1,
-                &history_item,
+                &theme_obsidian_item,
+                &theme_porcelain_item,
+                &theme_sakura_item,
+                &sep2,
                 &cycle_avatar_item,
+                &history_item,
                 &ghost_item,
                 &settings_item,
-                &sep2,
+                &sep3,
                 &toggle_pet_item,
                 &quit_item,
             ]);
@@ -738,6 +832,9 @@ mod non_windows_tray {
                 clipboard_item,
                 live_box_item,
                 quick_input_item,
+                theme_obsidian_item,
+                theme_porcelain_item,
+                theme_sakura_item,
                 ghost_item,
                 toggle_pet_item,
             }
@@ -754,11 +851,21 @@ mod non_windows_tray {
                 .set_text(format_label("Dịch Clipboard", &config.hotkey_clipboard));
             self.live_box_item
                 .set_text(format_label("Khung phụ đề Live", &config.hotkey_live_box));
-            self.quick_input_item
-                .set_text(format_label("Tra từ Việt ↔ Anh", &config.hotkey_quick_input));
+            self.quick_input_item.set_text(format_label(
+                "Tra từ & Dịch nhanh (Việt ↔ Anh)",
+                &config.hotkey_quick_input,
+            ));
             self.ghost_item
                 .set_text(format_label("Chế độ Ghost", &config.hotkey_ghost));
             self.ghost_item.set_checked(config.ghost_mode);
+            self.set_theme(&config.theme);
+        }
+
+        pub fn set_theme(&self, theme: &str) {
+            let active = normalize_theme_key(theme);
+            self.theme_obsidian_item.set_checked(active == "obsidian");
+            self.theme_porcelain_item.set_checked(active == "porcelain");
+            self.theme_sakura_item.set_checked(active == "sakura");
         }
 
         pub fn set_ghost_checked(&self, checked: bool) {
@@ -767,9 +874,9 @@ mod non_windows_tray {
 
         pub fn set_pet_visible(&self, visible: bool) {
             self.toggle_pet_item.set_text(if visible {
-                "Ẩn Pet xuống khay"
+                "Ẩn Pili xuống khay"
             } else {
-                "Hiện Pet"
+                "Hiện Pili"
             });
         }
 
@@ -793,7 +900,7 @@ mod non_windows_tray {
 
             let menu_rx = MenuEvent::receiver();
             while let Ok(event) = menu_rx.try_recv() {
-                if let Some(&action) = self.action_map.get(event.id()) {
+                if let Some(action) = self.action_map.get(event.id()).cloned() {
                     actions.push(action);
                 }
             }
@@ -883,6 +990,9 @@ mod tests {
         assert!(!tray.is_active());
         assert!(tray.poll_events().is_empty());
         tray.update_from_config(&cfg);
+        tray.set_theme("sakura");
+        tray.set_theme("porcelain");
+        tray.set_theme("obsidian");
         tray.set_ghost_checked(true);
         tray.set_pet_visible(false);
         tray.show_context_menu_at_cursor();
